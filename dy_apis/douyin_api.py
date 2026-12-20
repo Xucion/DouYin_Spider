@@ -2386,6 +2386,14 @@ class DouyinAPI:
             if not page or not next_cursor or next_cursor == cursor:
                 break
             cursor = next_cursor
+
+        # 接口分页通常按“最新页到更早页”返回，直接拼接会导致整体顺序倒置。
+        # 统一按消息时间升序排列；同一毫秒内再按会话索引和服务器消息 ID 排序。
+        messages.sort(key=lambda message: (
+            message.get('timestamp_ms') if isinstance(message.get('timestamp_ms'), (int, float)) else float('inf'),
+            message.get('index_in_conversation') if isinstance(message.get('index_in_conversation'), (int, float)) else float('inf'),
+            message.get('server_message_id') if isinstance(message.get('server_message_id'), (int, float)) else float('inf'),
+        ))
         output = os.path.abspath(output_path)
         os.makedirs(os.path.dirname(output), exist_ok=True)
         with open(output, 'w', encoding='utf-8') as file:
