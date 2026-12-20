@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import json
+import os
 import pathlib
 import re
 import time
@@ -25,6 +26,20 @@ from builder.params import Params
 from builder.proto import ProtoBuilder
 from utils.fingerprint import get_profile
 from utils.dy_util import splice_url, generate_a_bogus, generate_msToken, trans_cookies, generate_a_bogus_pure
+from utils.im_wire import (
+    IMWireError,
+    as_int,
+    as_list,
+    as_text,
+    build_im_envelope,
+    nested,
+    parse_chat_message,
+    parse_im_response,
+    parse_proto,
+    pb_int,
+    pb_msg,
+    pb_str,
+)
 
 # a_bogus 签名里内嵌 (aid, page_id)，按子域取值，走 live 域的接口必须显式指定
 LIVE_HOST = 'live.douyin.com'
@@ -2203,6 +2218,179 @@ class DouyinAPI:
             }
         except Exception:
             return None
+
+    @staticmethod
+    def list_private_conversations(auth, **kwargs) -> list[dict]:
+        """获取当前账号的私信会话列表，只读，不标记已读。"""
+        url = "https://imapi.douyin.com/v1/message/get_message_by_init"
+        request_body = pb_int(2, 0, always=True)
+        payload = build_im_envelope(2043, 1, request_body)
+        headers = HeaderBuilder().build(HeaderType.PROTOBUF)
+        headers.set_header('referer', 'https://www.douyin.com/')
+        headers.set_header('origin', 'https://www.douyin.com')
+        response = requests.post(
+            url,
+            headers=headers.get(),
+            cookies=auth.cookie,
+            data=payload,
+            verify=False,
+            timeout=kwargs.get('timeout', 30),
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f'获取私信会话列表失败: HTTP {response.status_code}')
+        try:
+            body = parse_im_response(response.content, 2043)
+        except IMWireError as exc:
+            raise RuntimeError(f'获取私信会话列表失败: {exc}') from exc
+
+        conversations = []
+        for raw_entry in as_list(body.get(1)):
+            if not isinstance(raw_entry, bytes):
+                continue
+            try:
+                entry = parse_proto(raw_entry)
+            except IMWireError:
+                continue
+            core = nested(entry, 1)
+            if core is None:
+                continue
+            conversation = {
+                'conversation_id': as_text(core, 1),
+                'conversation_short_id': as_int(core, 2),
+                'conversation_type': as_int(core, 3),
+                'ticket': as_text(core, 4),
+                'name': as_text(core, 5),
+                'owner_uid': 0,
+                'owner_sec_uid': '',
+                'participants': [],
+                'last_messages': [],
+            }
+            # 私聊的字段 6 是嵌套的参与者列表，不能直接按 UTF-8 文本读取。
+            # 每个参与者对象的字段 1 是数字 uid，字段 5 是 sec_uid。
+            participant_block = nested(core, 6)
+            if participant_block is not None:
+                for raw_participant in as_list(participant_block.get(1)):
+                    if not isinstance(raw_participant, bytes):
+                        continue
+                    try:
+                        participant = parse_proto(raw_participant)
+                    except IMWireError:
+                        continue
+                    conversation['participants'].append({
+                        'uid': as_int(participant, 1),
+                        'sec_uid': as_text(participant, 5),
+                    })
+            metadata = nested(core, 50)
+            if metadata is not None:
+                conversation['name'] = (
+                    as_text(metadata, 5)
+                    or as_text(metadata, 6)
+                    or conversation['name']
+                )
+                conversation['owner_uid'] = as_int(metadata, 12)
+                conversation['owner_sec_uid'] = as_text(metadata, 13)
+            if conversation['conversation_type'] == 1:
+                # 单聊通常没有昵称字段；优先用服务端提供的对方 sec_uid，
+                # 其次从参与者列表提取，避免把 protobuf 二进制显示成乱码。
+                name = conversation['name']
+                if not name or '\ufffd' in name or '\x08' in name:
+                    other_sec_uid = conversation['owner_sec_uid']
+                    if not other_sec_uid:
+                        for participant in conversation['participants']:
+                            if participant['sec_uid']:
+                                other_sec_uid = participant['sec_uid']
+                                break
+                    conversation['name'] = f'私聊用户 {other_sec_uid}' if other_sec_uid else '私聊用户'
+            for raw_message in as_list(entry.get(2)):
+                if isinstance(raw_message, bytes):
+                    try:
+                        conversation['last_messages'].append(parse_chat_message(raw_message))
+                    except IMWireError:
+                        continue
+            conversations.append(conversation)
+        return conversations
+
+    @staticmethod
+    def get_private_history(
+        auth,
+        conversation_id: str,
+        conversation_short_id: int,
+        conversation_type: int = 1,
+        cursor: int = 0,
+        count: int = 50,
+        **kwargs,
+    ) -> tuple[list[dict], int]:
+        """获取指定私信会话的一页历史消息，只读，不标记已读。"""
+        count = max(1, min(int(count), 50))
+        request_body = b''.join((
+            pb_str(1, conversation_id),
+            pb_int(2, conversation_type, always=True),
+            pb_int(3, conversation_short_id, always=True),
+            pb_int(4, 1, always=True),
+            pb_int(5, cursor, always=True),
+            pb_int(6, count, always=True),
+        ))
+        url = "https://imapi.douyin.com/v1/message/get_by_conversation"
+        payload = build_im_envelope(301, 0, request_body)
+        headers = HeaderBuilder().build(HeaderType.PROTOBUF)
+        headers.set_header('referer', 'https://www.douyin.com/chat?isPopup=1')
+        headers.set_header('origin', 'https://www.douyin.com')
+        response = requests.post(
+            url,
+            headers=headers.get(),
+            cookies=auth.cookie,
+            data=payload,
+            verify=False,
+            timeout=kwargs.get('timeout', 30),
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f'获取私信历史记录失败: HTTP {response.status_code}')
+        try:
+            body = parse_im_response(response.content, 301)
+        except IMWireError as exc:
+            raise RuntimeError(f'获取私信历史记录失败: {exc}') from exc
+        messages = []
+        for raw_message in as_list(body.get(1)):
+            if isinstance(raw_message, bytes):
+                try:
+                    messages.append(parse_chat_message(raw_message))
+                except IMWireError:
+                    continue
+        return messages, as_int(body, 2)
+
+    @staticmethod
+    def export_private_history(
+        auth,
+        conversation_id: str,
+        conversation_short_id: int,
+        output_path: str,
+        conversation_type: int = 1,
+        max_pages: int = 20,
+        count: int = 50,
+        **kwargs,
+    ) -> list[dict]:
+        """分页导出指定会话历史消息到 JSON 文件，只读。"""
+        messages = []
+        cursor = 0
+        for _ in range(max(1, int(max_pages))):
+            page, next_cursor = DouyinAPI.get_private_history(
+                auth,
+                conversation_id,
+                conversation_short_id,
+                conversation_type=conversation_type,
+                cursor=cursor,
+                count=count,
+                **kwargs,
+            )
+            messages.extend(page)
+            if not page or not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+        output = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(output), exist_ok=True)
+        with open(output, 'w', encoding='utf-8') as file:
+            json.dump(messages, file, ensure_ascii=False, indent=2)
+        return messages
 
     @staticmethod
     def get_identity_security_token(auth, force=False, **kwargs):

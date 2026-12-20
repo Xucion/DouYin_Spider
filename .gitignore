@@ -35,6 +35,7 @@ datas
 /.claude
 /test_search_oldab.py
 /new/
+/private_history.json
 
 # 本地环境变量（cookie 与登录凭证，勿入库）
 .env
