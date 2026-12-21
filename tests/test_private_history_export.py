@@ -73,3 +73,52 @@ def test_conversation_output_path_ignores_recent_days_file(tmp_path):
     )
 
     assert output == tmp_path / '会话__123.json'
+
+
+def test_aweme_links_backfill_history_and_survive_incremental_export(tmp_path):
+    now = int(time.time() * 1000)
+    old = {'message_type': 8, 'content': {'itemId': '123'}, 'timestamp_ms': now - 1000}
+    new = {'message_type': 77, 'content': {'itemId': 456}, 'timestamp_ms': now}
+    output = tmp_path / 'history.json'
+    recent = tmp_path / 'recent.json'
+    legacy = {**old, 'video_url': 'https://www.douyin.com/video/123'}
+    output.write_text(json.dumps([legacy]), encoding='utf-8')
+
+    with patch.object(DouyinAPI, 'get_private_history', side_effect=[([new, old], 0), ([old], 0)]):
+        messages = DouyinAPI.export_private_history(
+            None, 'conversation', 1, str(output), days=1, recent_output_path=str(recent),
+        )
+        assert messages == [
+            {**old, 'aweme_url': 'https://www.douyin.com/video/123'},
+            {**new, 'aweme_url': 'https://www.douyin.com/note/456'},
+        ]
+        assert json.loads(recent.read_text(encoding='utf-8')) == messages
+        assert DouyinAPI.export_private_history(None, 'conversation', 1, str(output)) == messages
+        assert json.loads(output.read_text(encoding='utf-8')) == messages
+
+
+def test_aweme_links_for_comments_and_other_share_cards():
+    for message_type, content, path in [
+        (105, {'itemId': '123', 'media_type': 1}, 'video/123'),
+        (105, {'itemId': 456, 'media_type': '2'}, 'note/456'),
+        (105, {'itemId': 789}, 'discover?modal_id=789'),
+        (110, {'item_id': '123'}, 'discover?modal_id=123'),
+        (110, {'aweme_info': {'item_id': 456}}, 'discover?modal_id=456'),
+    ]:
+        message = {'message_type': message_type, 'content': content}
+        DouyinAPI._add_private_aweme_url(message)
+        assert message['aweme_url'] == f'https://www.douyin.com/{path}'
+
+
+def test_aweme_links_skip_other_cards_and_invalid_ids():
+    for message in [
+        {'message_type': 7, 'content': {'itemId': '123'}},
+        {'message_type': 77, 'content': {'itemId': 0}},
+        {'message_type': 105, 'content': {'comment_id': '123'}},
+        {'message_type': 110, 'content': {'aweme_info': None}},
+        {'message_type': 8, 'content': 'invalid'},
+        {'message_type': 8, 'content': {}},
+        {'message_type': 8, 'content': {'itemId': '123/other'}},
+    ]:
+        DouyinAPI._add_private_aweme_url(message)
+        assert 'aweme_url' not in message

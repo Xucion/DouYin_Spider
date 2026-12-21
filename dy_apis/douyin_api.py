@@ -2501,10 +2501,41 @@ class DouyinAPI:
                 server_message_id,
                 index_in_conversation,
             )
+        # 本地生成的作品链接不参与去重，避免与远端原消息不匹配。
+        original = {k: v for k, v in message.items() if k not in ('video_url', 'aweme_url')}
         return (
             'content',
-            json.dumps(message, ensure_ascii=False, sort_keys=True, default=str),
+            json.dumps(original, ensure_ascii=False, sort_keys=True, default=str),
         )
+
+    @staticmethod
+    def _add_private_aweme_url(message):
+        """为视频、图文、评论和其他作品分享卡片补充作品页链接。"""
+        content = message.get('content')
+        message_type = message.get('message_type')
+        if not isinstance(content, dict) or message_type not in (8, 77, 105, 110):
+            return
+
+        item_id = content.get('itemId')
+        if message_type == 110:
+            item_id = content.get('item_id')
+            aweme_info = content.get('aweme_info')
+            if not item_id and isinstance(aweme_info, dict):
+                item_id = aweme_info.get('item_id')
+        item_id = str(item_id).strip()
+        if not re.fullmatch(r'[1-9][0-9]*', item_id):
+            return
+
+        # 评论卡片的 media_type 指向原作品；类型不明时使用通用详情页。
+        media_type = str(content.get('media_type')) if message_type == 105 else None
+        if message_type == 8 or media_type == '1':
+            path = f'video/{item_id}'
+        elif message_type == 77 or media_type == '2':
+            path = f'note/{item_id}'
+        else:
+            path = f'discover?modal_id={item_id}'
+        message['aweme_url'] = f'{DouyinAPI.douyin_url}/{path}'
+        message.pop('video_url', None)
 
     @staticmethod
     def _private_message_sort_key(message):
@@ -2613,6 +2644,9 @@ class DouyinAPI:
             cursor = next_cursor
 
         history.extend(new_messages)
+        # 合并后统一处理，已有历史无需重新拉取。
+        for message in history:
+            DouyinAPI._add_private_aweme_url(message)
         history.sort(key=DouyinAPI._private_message_sort_key)
         DouyinAPI._write_private_history(output, history)
 

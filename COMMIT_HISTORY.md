@@ -14,6 +14,20 @@
 
 ---
 
+## 第 12 次提交 — Add Douyin post links to private history exports
+
+- 提交时间：2026-12-21
+- 提交定位：`git log -1 --oneline --grep='^Add Douyin post links to private history exports$' master`（父提交：`7d64228`）。
+- 修改内容：
+  - 新增 `_add_private_aweme_url（为私信分享卡片生成作品页链接的函数）`，支持短视频、图文、评论和其他作品卡片；
+  - 根据评论所属作品的媒体类型生成视频或图文链接，类型不明时使用通用详情页；
+  - 增量合并后为新旧消息统一补齐 `aweme_url（作品页链接）`，迁移 `video_url（旧版视频链接）`，不额外请求作品接口；
+  - 去重时忽略本地生成的链接，避免重复导出；累计历史和最近天数文件共用同一套链接生成逻辑。
+- 影响文件：`dy_apis/douyin_api.py（抖音接口封装文件）`、`tests/test_private_history_export.py（私信导出测试文件）`。
+- 验证结果：8 个相关测试通过；Python 编译检查和 Git 差异格式检查通过。
+
+---
+
 ## 1749346 — Add incremental private history export
 
 - 提交时间：2026-12-21
