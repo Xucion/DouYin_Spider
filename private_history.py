@@ -63,11 +63,25 @@ def conversation_output_path(conversation, output_dir):
     directory = pathlib.Path(output_dir).expanduser()
     directory.mkdir(parents=True, exist_ok=True)
     short_id = str(conversation.get('conversation_short_id') or 'unknown')
-    existing = sorted(directory.glob(f'*__{short_id}.json'))
+    existing = sorted(
+        path for path in directory.glob(f'*__{short_id}.json')
+        if not re.search(rf'__recent_\d+d__{re.escape(short_id)}\.json$', path.name)
+    )
     if existing:
         return existing[0]
     name = safe_filename(conversation.get('name') or conversation.get('nickname') or '未命名会话')
     return directory / f'{name}__{short_id}.json'
+
+
+def recent_output_path(output_path, days):
+    """生成最近天数筛选结果的独立输出路径。"""
+    output_path = pathlib.Path(output_path)
+    name, separator, short_id = output_path.stem.rpartition('__')
+    if separator and short_id:
+        filename = f'{name}__recent_{days}d__{short_id}{output_path.suffix}'
+    else:
+        filename = f'{output_path.stem}__recent_{days}d{output_path.suffix}'
+    return output_path.with_name(filename)
 
 
 def ask_days():
@@ -129,6 +143,7 @@ def main():
         }
         output_path = conversation_output_path(selected, args.output_dir)
 
+    recent_path = recent_output_path(output_path, days) if days else None
     messages = DouyinAPI.export_private_history(
         auth,
         conversation_id,
@@ -138,9 +153,13 @@ def main():
         max_pages=args.max_pages,
         count=args.count,
         days=days,
+        recent_output_path=str(recent_path) if recent_path else None,
     )
-    scope = f'最近 {days} 天' if days else '全部历史'
-    print(f'已导出 {len(messages)} 条消息（{scope}）：{os.path.abspath(output_path)}')
+    if days:
+        print(f'已更新完整历史：{os.path.abspath(output_path)}')
+        print(f'已导出 {len(messages)} 条最近 {days} 天消息：{os.path.abspath(recent_path)}')
+    else:
+        print(f'已更新 {len(messages)} 条消息：{os.path.abspath(output_path)}')
 
 
 if __name__ == '__main__':

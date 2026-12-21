@@ -2490,6 +2490,67 @@ class DouyinAPI:
         return messages, as_int(body, 2)
 
     @staticmethod
+    def _private_message_key(conversation_id, message):
+        """生成私信消息的稳定去重键。"""
+        server_message_id = message.get('server_message_id')
+        index_in_conversation = message.get('index_in_conversation')
+        if server_message_id or index_in_conversation:
+            return (
+                'message',
+                str(conversation_id),
+                server_message_id,
+                index_in_conversation,
+            )
+        return (
+            'content',
+            json.dumps(message, ensure_ascii=False, sort_keys=True, default=str),
+        )
+
+    @staticmethod
+    def _private_message_sort_key(message):
+        """生成私信消息的时间排序键。"""
+        return (
+            message.get('timestamp_ms')
+            if isinstance(message.get('timestamp_ms'), (int, float))
+            else float('inf'),
+            message.get('index_in_conversation')
+            if isinstance(message.get('index_in_conversation'), (int, float))
+            else float('inf'),
+            message.get('server_message_id')
+            if isinstance(message.get('server_message_id'), (int, float))
+            else float('inf'),
+        )
+
+    @staticmethod
+    def _load_private_history(output_path):
+        """读取已有的私信历史文件；文件不存在或格式错误时返回空列表。"""
+        try:
+            with open(output_path, 'r', encoding='utf-8') as file:
+                messages = json.load(file)
+        except (FileNotFoundError, OSError, TypeError, ValueError, json.JSONDecodeError):
+            return []
+        return [message for message in messages if isinstance(message, dict)] if isinstance(messages, list) else []
+
+    @staticmethod
+    def _write_private_history(output_path, messages):
+        """将私信历史消息写入 JSON 文件。"""
+        output = os.path.abspath(output_path)
+        os.makedirs(os.path.dirname(output), exist_ok=True)
+        with open(output, 'w', encoding='utf-8') as file:
+            json.dump(messages, file, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def _private_recent_output_path(output_path, days):
+        """生成最近天数筛选结果的默认路径。"""
+        output = pathlib.Path(output_path)
+        name, separator, short_id = output.stem.rpartition('__')
+        if separator and short_id:
+            filename = f'{name}__recent_{days}d__{short_id}{output.suffix}'
+        else:
+            filename = f'{output.stem}__recent_{days}d{output.suffix}'
+        return str(output.with_name(filename))
+
+    @staticmethod
     def export_private_history(
         auth,
         conversation_id: str,
@@ -2499,18 +2560,31 @@ class DouyinAPI:
         max_pages: int = 20,
         count: int = 50,
         days: int | None = None,
+        recent_output_path: str | None = None,
         **kwargs,
     ) -> list[dict]:
-        """分页导出指定会话历史消息到 JSON 文件，可按最近天数筛选，只读。"""
-        cutoff_ms = None
+        """增量导出指定会话历史消息，可将最近天数另存为独立文件，只读。"""
         if days is not None:
             days = int(days)
             if days < 1:
                 raise ValueError('days 必须是大于等于 1 的整数')
             cutoff_ms = int((time.time() - days * 24 * 60 * 60) * 1000)
-        messages = []
+        else:
+            cutoff_ms = None
+
+        max_pages = max(1, int(max_pages))
+        count = max(1, min(int(count), 50))
+        output = os.path.abspath(output_path)
+        history = DouyinAPI._load_private_history(output)
+        known_keys = {
+            DouyinAPI._private_message_key(conversation_id, message)
+            for message in history
+            if isinstance(message, dict)
+        }
+        new_messages = []
         cursor = 0
-        for _ in range(max(1, int(max_pages))):
+
+        for _ in range(max_pages):
             page, next_cursor = DouyinAPI.get_private_history(
                 auth,
                 conversation_id,
@@ -2520,37 +2594,40 @@ class DouyinAPI:
                 count=count,
                 **kwargs,
             )
-            messages.extend(page)
-            if cutoff_ms is not None:
-                page_timestamps = [
-                    message.get('timestamp_ms')
-                    for message in page
-                    if isinstance(message.get('timestamp_ms'), (int, float))
-                ]
-                if page_timestamps and min(page_timestamps) <= cutoff_ms:
-                    break
+            page_new = []
+            for message in page:
+                if not isinstance(message, dict):
+                    continue
+                message_key = DouyinAPI._private_message_key(conversation_id, message)
+                if message_key not in known_keys:
+                    known_keys.add(message_key)
+                    page_new.append(message)
+            new_messages.extend(page_new)
+
+            # 已有历史文件时，最新页没有新消息，说明本地已经追上远端，
+            # 无需继续请求更早的页面。
+            if history and not page_new:
+                break
             if not page or not next_cursor or next_cursor == cursor:
                 break
             cursor = next_cursor
 
-        # 接口分页通常按“最新页到更早页”返回，直接拼接会导致整体顺序倒置。
-        # 统一按消息时间升序排列；同一毫秒内再按会话索引和服务器消息 ID 排序。
-        messages.sort(key=lambda message: (
-            message.get('timestamp_ms') if isinstance(message.get('timestamp_ms'), (int, float)) else float('inf'),
-            message.get('index_in_conversation') if isinstance(message.get('index_in_conversation'), (int, float)) else float('inf'),
-            message.get('server_message_id') if isinstance(message.get('server_message_id'), (int, float)) else float('inf'),
-        ))
-        if cutoff_ms is not None:
-            messages = [
-                message for message in messages
-                if isinstance(message.get('timestamp_ms'), (int, float))
-                and message['timestamp_ms'] >= cutoff_ms
-            ]
-        output = os.path.abspath(output_path)
-        os.makedirs(os.path.dirname(output), exist_ok=True)
-        with open(output, 'w', encoding='utf-8') as file:
-            json.dump(messages, file, ensure_ascii=False, indent=2)
-        return messages
+        history.extend(new_messages)
+        history.sort(key=DouyinAPI._private_message_sort_key)
+        DouyinAPI._write_private_history(output, history)
+
+        if cutoff_ms is None:
+            return history
+
+        recent_messages = [
+            message for message in history
+            if isinstance(message.get('timestamp_ms'), (int, float))
+            and message['timestamp_ms'] >= cutoff_ms
+        ]
+        if recent_output_path is None:
+            recent_output_path = DouyinAPI._private_recent_output_path(output, days)
+        DouyinAPI._write_private_history(recent_output_path, recent_messages)
+        return recent_messages
 
     @staticmethod
     def get_identity_security_token(auth, force=False, **kwargs):
