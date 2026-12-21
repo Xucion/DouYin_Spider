@@ -2220,6 +2220,45 @@ class DouyinAPI:
             return None
 
     @staticmethod
+    def get_im_user_info(auth, sec_uids, **kwargs) -> dict[str, dict]:
+        """批量获取私信用户公开资料，只读返回 sec_uid 到资料的映射。"""
+        unique_sec_uids = []
+        seen = set()
+        for sec_uid in sec_uids or []:
+            sec_uid = str(sec_uid or '').strip()
+            if sec_uid and sec_uid not in seen:
+                seen.add(sec_uid)
+                unique_sec_uids.append(sec_uid)
+        if not unique_sec_uids:
+            return {}
+
+        url = "https://www.douyin.com/aweme/v1/web/im/user/info/"
+        headers = HeaderBuilder().build(HeaderType.FORM)
+        headers.set_referer('https://www.douyin.com/chat?isPopup=1')
+        headers.set_header('origin', 'https://www.douyin.com')
+        response = requests.post(
+            url,
+            headers=headers.get(),
+            cookies=auth.cookie,
+            data={'sec_user_ids': json.dumps(unique_sec_uids, ensure_ascii=False)},
+            verify=False,
+            timeout=kwargs.get('timeout', 30),
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f'获取私信用户资料失败: HTTP {response.status_code}')
+        check_risk_response(response)
+        payload = response.json()
+        if payload.get('status_code', 0):
+            raise RuntimeError(
+                f"获取私信用户资料失败: {payload.get('status_code')} {payload.get('status_msg', '')}".strip()
+            )
+        result = {}
+        for user in payload.get('data') or []:
+            if isinstance(user, dict) and user.get('sec_uid'):
+                result[str(user['sec_uid'])] = user
+        return result
+
+    @staticmethod
     def list_private_conversations(auth, **kwargs) -> list[dict]:
         """获取当前账号的私信会话列表，只读，不标记已读。"""
         url = "https://imapi.douyin.com/v1/message/get_message_by_init"
@@ -2234,7 +2273,7 @@ class DouyinAPI:
             cookies=auth.cookie,
             data=payload,
             verify=False,
-            timeout=kwargs.get('timeout', 30),
+            timeout=kwargs.get('timeout', 60),
         )
         if response.status_code != 200:
             raise RuntimeError(f'获取私信会话列表失败: HTTP {response.status_code}')
@@ -2244,6 +2283,11 @@ class DouyinAPI:
             raise RuntimeError(f'获取私信会话列表失败: {exc}') from exc
 
         conversations = []
+        resolve_names = kwargs.get('resolve_names', True)
+        try:
+            own_uid = int(auth.get_uid() or 0)
+        except Exception:
+            own_uid = 0
         for raw_entry in as_list(body.get(1)):
             if not isinstance(raw_entry, bytes):
                 continue
@@ -2262,6 +2306,8 @@ class DouyinAPI:
                 'name': as_text(core, 5),
                 'owner_uid': 0,
                 'owner_sec_uid': '',
+                'peer_sec_uid': '',
+                'nickname': '',
                 'participants': [],
                 'last_messages': [],
             }
@@ -2290,17 +2336,31 @@ class DouyinAPI:
                 conversation['owner_uid'] = as_int(metadata, 12)
                 conversation['owner_sec_uid'] = as_text(metadata, 13)
             if conversation['conversation_type'] == 1:
-                # 单聊通常没有昵称字段；优先用服务端提供的对方 sec_uid，
-                # 其次从参与者列表提取，避免把 protobuf 二进制显示成乱码。
+                # 单聊字段里通常没有直接可显示的昵称。先排除会话属主，
+                # 再用对方 sec_uid 请求公开用户资料，读取 nickname。
+                if own_uid:
+                    # 私聊参与者中，uid 不等于当前账号 uid 的对象才是对方。
+                    peer_candidates = [
+                        participant['sec_uid']
+                        for participant in conversation['participants']
+                        if participant['uid'] != own_uid and participant['sec_uid']
+                    ]
+                else:
+                    # 无法读取当前账号 uid 时，metadata 中的 owner_sec_uid 通常就是对方。
+                    peer_candidates = [conversation['owner_sec_uid']] if conversation['owner_sec_uid'] else []
+                    if not peer_candidates:
+                        peer_candidates = [
+                            participant['sec_uid']
+                            for participant in conversation['participants']
+                            if participant['sec_uid']
+                        ]
+                peer_sec_uid = peer_candidates[0] if peer_candidates else ''
+                conversation['peer_sec_uid'] = peer_sec_uid
+                # 名称稍后通过私信专用批量接口一次性补齐，避免逐个请求触发风控。
+                conversation['nickname'] = ''
                 name = conversation['name']
                 if not name or '\ufffd' in name or '\x08' in name:
-                    other_sec_uid = conversation['owner_sec_uid']
-                    if not other_sec_uid:
-                        for participant in conversation['participants']:
-                            if participant['sec_uid']:
-                                other_sec_uid = participant['sec_uid']
-                                break
-                    conversation['name'] = f'私聊用户 {other_sec_uid}' if other_sec_uid else '私聊用户'
+                    conversation['name'] = f'私聊用户 {peer_sec_uid}' if peer_sec_uid else '私聊用户'
             for raw_message in as_list(entry.get(2)):
                 if isinstance(raw_message, bytes):
                     try:
@@ -2308,6 +2368,28 @@ class DouyinAPI:
                     except IMWireError:
                         continue
             conversations.append(conversation)
+
+        if resolve_names:
+            peer_sec_uids = [
+                conversation['peer_sec_uid']
+                for conversation in conversations
+                if conversation.get('conversation_type') == 1 and conversation.get('peer_sec_uid')
+            ]
+            try:
+                user_profiles = DouyinAPI.get_im_user_info(
+                    auth,
+                    peer_sec_uids,
+                    timeout=kwargs.get('timeout', 30),
+                )
+                for conversation in conversations:
+                    peer_sec_uid = conversation.get('peer_sec_uid', '')
+                    user = user_profiles.get(peer_sec_uid) or {}
+                    nickname = str(user.get('nickname') or '').strip()
+                    conversation['nickname'] = nickname
+                    if nickname:
+                        conversation['name'] = nickname
+            except Exception as exc:
+                logger.debug('批量获取私聊用户昵称失败：{}', exc)
         return conversations
 
     @staticmethod
