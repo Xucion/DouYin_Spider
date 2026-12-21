@@ -2220,6 +2220,44 @@ class DouyinAPI:
             return None
 
     @staticmethod
+    def _private_name_cache_path(cache_path=None) -> pathlib.Path:
+        """返回私聊昵称缓存文件路径。"""
+        if cache_path:
+            return pathlib.Path(cache_path).expanduser()
+        return pathlib.Path(__file__).resolve().parents[1] / 'datas' / 'private_user_names.json'
+
+    @staticmethod
+    def _load_private_name_cache(cache_path=None) -> dict[str, str]:
+        """读取 sec_uid 到昵称的本地缓存。"""
+        path = DouyinAPI._private_name_cache_path(cache_path)
+        try:
+            payload = json.loads(path.read_text(encoding='utf-8'))
+        except (FileNotFoundError, OSError, TypeError, ValueError, json.JSONDecodeError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        return {
+            str(sec_uid): str(nickname).strip()
+            for sec_uid, nickname in payload.items()
+            if str(sec_uid).strip() and str(nickname).strip()
+        }
+
+    @staticmethod
+    def _save_private_name_cache(name_cache, cache_path=None):
+        """原子写入 sec_uid 到昵称的本地缓存。"""
+        path = DouyinAPI._private_name_cache_path(cache_path)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(f'{path.name}.tmp')
+            temporary.write_text(
+                json.dumps(name_cache, ensure_ascii=False, indent=2) + '\n',
+                encoding='utf-8',
+            )
+            temporary.replace(path)
+        except OSError as exc:
+            logger.debug('保存私聊昵称缓存失败：{}', exc)
+
+    @staticmethod
     def get_im_user_info(auth, sec_uids, **kwargs) -> dict[str, dict]:
         """批量获取私信用户公开资料，只读返回 sec_uid 到资料的映射。"""
         unique_sec_uids = []
@@ -2370,26 +2408,37 @@ class DouyinAPI:
             conversations.append(conversation)
 
         if resolve_names:
+            cache_path = kwargs.get('name_cache_path')
+            name_cache = DouyinAPI._load_private_name_cache(cache_path)
             peer_sec_uids = [
                 conversation['peer_sec_uid']
                 for conversation in conversations
                 if conversation.get('conversation_type') == 1 and conversation.get('peer_sec_uid')
             ]
-            try:
-                user_profiles = DouyinAPI.get_im_user_info(
-                    auth,
-                    peer_sec_uids,
-                    timeout=kwargs.get('timeout', 30),
-                )
-                for conversation in conversations:
-                    peer_sec_uid = conversation.get('peer_sec_uid', '')
-                    user = user_profiles.get(peer_sec_uid) or {}
-                    nickname = str(user.get('nickname') or '').strip()
-                    conversation['nickname'] = nickname
-                    if nickname:
-                        conversation['name'] = nickname
-            except Exception as exc:
-                logger.debug('批量获取私聊用户昵称失败：{}', exc)
+            missing_sec_uids = [
+                sec_uid for sec_uid in dict.fromkeys(peer_sec_uids)
+                if sec_uid not in name_cache
+            ]
+            if missing_sec_uids:
+                try:
+                    user_profiles = DouyinAPI.get_im_user_info(
+                        auth,
+                        missing_sec_uids,
+                        timeout=kwargs.get('timeout', 30),
+                    )
+                    for sec_uid, user in user_profiles.items():
+                        nickname = str(user.get('nickname') or '').strip()
+                        if nickname:
+                            name_cache[sec_uid] = nickname
+                    DouyinAPI._save_private_name_cache(name_cache, cache_path)
+                except Exception as exc:
+                    logger.debug('批量获取私聊用户昵称失败：{}', exc)
+            for conversation in conversations:
+                peer_sec_uid = conversation.get('peer_sec_uid', '')
+                nickname = name_cache.get(peer_sec_uid, '')
+                conversation['nickname'] = nickname
+                if nickname:
+                    conversation['name'] = nickname
         return conversations
 
     @staticmethod

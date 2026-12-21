@@ -3,6 +3,8 @@
 
 import argparse
 import os
+import pathlib
+import re
 
 from dy_apis.douyin_api import DouyinAPI
 from utils.common_util import load_env
@@ -17,8 +19,12 @@ def build_parser():
     parser.add_argument('--count', type=int, default=50, help='每页消息数，最多 50')
     parser.add_argument(
         '--output',
-        default='datas/private_history.json',
-        help='JSON 输出路径，默认 datas/private_history.json',
+        help='显式指定 JSON 输出路径；不指定时按会话名称分别保存',
+    )
+    parser.add_argument(
+        '--output-dir',
+        default='datas/private_history',
+        help='按会话分别保存时的输出目录，默认 datas/private_history',
     )
     return parser
 
@@ -43,11 +49,32 @@ def choose_conversation(conversations):
     return selected
 
 
+def safe_filename(name):
+    """将会话名称转换为适合本地文件系统的文件名。"""
+    name = str(name or '').strip()
+    name = re.sub(r'[\\/:*?\"<>|\x00-\x1f]', '_', name)
+    name = re.sub(r'\s+', ' ', name).strip(' .')
+    return name[:100] or '未命名会话'
+
+
+def conversation_output_path(conversation, output_dir):
+    """按会话名称和稳定 short_id 生成输出路径；同一会话优先复用已有文件。"""
+    directory = pathlib.Path(output_dir).expanduser()
+    directory.mkdir(parents=True, exist_ok=True)
+    short_id = str(conversation.get('conversation_short_id') or 'unknown')
+    existing = sorted(directory.glob(f'*__{short_id}.json'))
+    if existing:
+        return existing[0]
+    name = safe_filename(conversation.get('name') or conversation.get('nickname') or '未命名会话')
+    return directory / f'{name}__{short_id}.json'
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
     auth = load_env()
 
+    selected = None
     if not args.conversation_id or args.short_id is None:
         conversations = DouyinAPI.list_private_conversations(auth)
         selected = choose_conversation(conversations)
@@ -58,17 +85,36 @@ def main():
         conversation_id = args.conversation_id
         short_id = args.short_id
         conversation_type = args.conversation_type
+        if not args.output:
+            conversations = DouyinAPI.list_private_conversations(auth)
+            selected = next(
+                (
+                    conversation for conversation in conversations
+                    if conversation.get('conversation_id') == conversation_id
+                    and int(conversation.get('conversation_short_id') or 0) == short_id
+                ),
+                None,
+            )
+
+    if args.output:
+        output_path = pathlib.Path(args.output).expanduser()
+    else:
+        selected = selected or {
+            'name': '私聊会话',
+            'conversation_short_id': short_id,
+        }
+        output_path = conversation_output_path(selected, args.output_dir)
 
     messages = DouyinAPI.export_private_history(
         auth,
         conversation_id,
         short_id,
-        args.output,
+        str(output_path),
         conversation_type=conversation_type,
         max_pages=args.max_pages,
         count=args.count,
     )
-    print(f'已导出 {len(messages)} 条消息：{os.path.abspath(args.output)}')
+    print(f'已导出 {len(messages)} 条消息：{os.path.abspath(output_path)}')
 
 
 if __name__ == '__main__':
