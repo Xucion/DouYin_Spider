@@ -14,6 +14,22 @@
 
 ---
 
+## 5f05c19 — Cache names and export history per conversation
+
+- 提交时间：2026-12-21
+- 修改内容：
+  - 新增 `private_user_names.json（私聊用户昵称缓存文件）`，按 `peer_sec_uid（对方用户安全 ID）` 缓存 `nickname（用户昵称）`；
+  - 修改 `list_private_conversations（读取私信会话列表的函数）`，只为未缓存的用户请求昵称；
+  - 增加缓存读取和原子写入逻辑，重复运行时减少请求次数；
+  - 修改 `private_history.py（私信历史导出脚本）`，默认按照群聊名称或用户名称分别导出 JSON 文件；
+  - 增加 `safe_filename（清理会话名称并生成安全文件名的函数）`；
+  - 增加 `conversation_output_path（生成会话导出路径的函数）`；
+  - 文件名包含 `short_id（会话短 ID）`，避免同名会话互相覆盖；
+  - 重复导出同一会话时复用已有文件并更新内容；
+  - 保留 `--output（显式指定单个输出文件路径的命令行参数）`，新增 `--output-dir（分会话输出目录的命令行参数）`。
+- 影响文件：`dy_apis/douyin_api.py（抖音接口封装文件）`、`private_history.py（私信历史导出脚本）`。
+- 验证结果：昵称缓存重复读取测试通过；同一会话重复导出后只生成一个文件；Python 编译检查通过；2 个项目测试通过。
+
 ## 0fd593b — Resolve private chat nicknames in conversation list
 
 - 提交时间：2026-12-21
