@@ -14,6 +14,23 @@
 
 ---
 
+## 1749346 — Add incremental private history export
+
+- 提交时间：2026-12-21
+- 修改内容：
+  - 修改 `export_private_history（增量导出私信历史的函数）`，默认读取已有完整历史并增量同步新消息；
+  - 新增 `_private_message_key（生成私信消息去重键的函数）`，使用服务器消息 ID和会话内索引避免重复导出；
+  - 新增 `_private_message_sort_key（生成私信消息排序键的函数）`，合并后按消息时间升序排列；
+  - 新增 `_load_private_history（读取已有历史文件的函数）` 和 `_write_private_history（写入历史 JSON 文件的函数）`；
+  - 每次最多请求 `max_pages（最大请求页数参数）` × `count（每页消息数量参数）` 条消息；
+  - 指定 `days（最近天数参数）` 时，先增量更新完整历史，再在本地筛选并单独生成最近天数 JSON 文件；
+  - 新增 `recent_output_path（生成最近天数文件路径的函数）`，并避免把最近天数文件误认成完整历史文件；
+  - 新增私信增量导出、最近天数导出和文件路径相关测试。
+- 影响文件：`dy_apis/douyin_api.py（抖音接口封装文件）`、`private_history.py（私信历史导出脚本）`、`tests/test_private_history_export.py（私信导出测试文件）`。
+- 验证结果：5 个相关测试通过；Python 编译检查通过；Git 差异格式检查通过。
+
+---
+
 ## f992f36 — Add recent-days filter for private history
 
 - 提交时间：2026-12-21
