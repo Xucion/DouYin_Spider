@@ -1,0 +1,73 @@
+# Commit 更新记录
+
+本文件用于记录本仓库后续每次 `commit（Git 本地提交）` 的新增内容、修改内容和回滚内容。
+
+## 记录规则
+
+每次提交后，按照以下格式补充一条记录：
+
+- 提交编号：完整或短提交哈希；
+- 提交信息：Git 提交说明；
+- 修改内容：本次提交新增、修改或删除的功能；
+- 影响范围：涉及的文件、函数和配置；
+- 验证结果：编译检查、测试结果或运行结果。
+
+---
+
+## 0fd593b — Resolve private chat nicknames in conversation list
+
+- 提交时间：2026-12-21
+- 修改内容：
+  - 新增 `get_im_user_info（批量获取私信用户公开资料的函数）`；
+  - 优化 `list_private_conversations（读取私信会话列表的函数）`；
+  - 单聊会话识别对方的 `sec_uid（抖音用户安全 ID）`；
+  - 通过私信用户资料接口批量获取 `nickname（用户昵称）`；
+  - 会话列表优先显示真实昵称，不再只显示 `sec_uid（用户安全 ID）`；
+  - 增加 `resolve_names（是否解析会话昵称的开关变量）`；
+  - 将私信会话列表请求超时时间从 30 秒调整为 60 秒；
+  - 获取昵称失败时保留原有会话列表，不影响历史私信读取。
+- 影响文件：`dy_apis/douyin_api.py（抖音接口封装文件）`
+- 验证结果：Python 编译检查通过。
+
+## 917ef71 — Sort private messages by ascending time
+
+- 提交时间：2026-12-20
+- 修改内容：
+  - 在 `export_private_history（分页导出私信历史记录的函数）` 中增加消息排序；
+  - 按 `timestamp_ms（消息时间戳字段）` 升序排列；
+  - 同一时间戳下，按 `index_in_conversation（会话内消息索引字段）` 和 `server_message_id（服务器消息 ID 字段）` 排序；
+  - 导出的 JSON 文件从较早消息排列到较新消息。
+- 影响文件：`dy_apis/douyin_api.py（抖音接口封装文件）`
+- 验证结果：Python 编译检查通过。
+
+## 4426a3e — Revert crawler startup changes
+
+- 提交时间：2026-12-20
+- 修改内容：
+  - 恢复 `main.py（项目主入口文件）` 到原始状态；
+  - 恢复 `.gitignore（Git 忽略规则文件）` 到原始状态；
+  - 撤销搜索“榴莲”、限制最多 5 条作品和禁用自动私信的启动逻辑；
+  - 保留私信历史读取功能相关代码。
+- 影响文件：`main.py（项目主入口文件）`、`.gitignore（Git 忽略规则文件）`
+- 验证结果：提交并推送成功。
+
+## 5761023 — Add read-only private history export
+
+- 提交时间：2026-12-20
+- 修改内容：
+  - 新增 `private_history.py（私信历史导出脚本）`，支持选择会话并导出历史消息；
+  - 新增 `utils/im_wire.py（抖音 PC 私信 protobuf 协议解析工具）`；
+  - 新增 `list_private_conversations（读取私信会话列表的函数）`；
+  - 新增 `get_private_history（读取指定会话历史消息的函数）`；
+  - 新增 `export_private_history（分页导出历史消息的函数）`；
+  - 仅调用读取接口，不调用 `send_msg（发送私信的函数）`、`create_conversation（创建私信会话的函数）` 或 `mark_read（标记已读的函数）`；
+  - 修复单聊会话名称显示 protobuf（二进制协议数据）乱码的问题；
+  - 增加私信导出文件的 Git 忽略规则。
+- 影响文件：`private_history.py（私信历史导出脚本）`、`utils/im_wire.py（私信协议解析工具）`、`dy_apis/douyin_api.py（抖音接口封装文件）`、`.gitignore（Git 忽略规则文件）`。
+- 验证结果：私信会话列表读取成功，历史消息读取成功，JSON 导出成功，相关测试通过。
+
+---
+
+## 后续提交
+
+今后每次创建新的 `commit（Git 本地提交）` 时，都应在本文件顶部新增对应记录，并说明本次提交的功能变化和验证结果。
