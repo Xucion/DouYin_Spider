@@ -17,6 +17,7 @@ def build_parser():
     parser.add_argument('--conversation-type', type=int, default=1, help='会话类型，默认 1')
     parser.add_argument('--max-pages', type=int, default=20, help='最多翻页数，默认 20')
     parser.add_argument('--count', type=int, default=50, help='每页消息数，最多 50')
+    parser.add_argument('--days', type=int, help='只导出最近几天的消息；交互选择会话时不指定则运行中询问')
     parser.add_argument(
         '--output',
         help='显式指定 JSON 输出路径；不指定时按会话名称分别保存',
@@ -69,13 +70,31 @@ def conversation_output_path(conversation, output_dir):
     return directory / f'{name}__{short_id}.json'
 
 
+def ask_days():
+    """交互询问要导出的最近天数；留空表示导出全部历史。"""
+    while True:
+        value = input('请输入要导出的最近天数（直接回车导出全部）：').strip()
+        if not value:
+            return None
+        try:
+            days = int(value)
+        except ValueError:
+            print('请输入正整数，或直接按回车导出全部历史。')
+            continue
+        if days < 1:
+            print('天数必须是大于等于 1 的整数。')
+            continue
+        return days
+
+
 def main():
     parser = build_parser()
     args = parser.parse_args()
     auth = load_env()
 
     selected = None
-    if not args.conversation_id or args.short_id is None:
+    interactive = not args.conversation_id or args.short_id is None
+    if interactive:
         conversations = DouyinAPI.list_private_conversations(auth)
         selected = choose_conversation(conversations)
         conversation_id = selected['conversation_id']
@@ -96,6 +115,11 @@ def main():
                 None,
             )
 
+    if interactive and args.days is None:
+        days = ask_days()
+    else:
+        days = args.days
+
     if args.output:
         output_path = pathlib.Path(args.output).expanduser()
     else:
@@ -113,8 +137,10 @@ def main():
         conversation_type=conversation_type,
         max_pages=args.max_pages,
         count=args.count,
+        days=days,
     )
-    print(f'已导出 {len(messages)} 条消息：{os.path.abspath(output_path)}')
+    scope = f'最近 {days} 天' if days else '全部历史'
+    print(f'已导出 {len(messages)} 条消息（{scope}）：{os.path.abspath(output_path)}')
 
 
 if __name__ == '__main__':

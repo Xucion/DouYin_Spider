@@ -2498,9 +2498,16 @@ class DouyinAPI:
         conversation_type: int = 1,
         max_pages: int = 20,
         count: int = 50,
+        days: int | None = None,
         **kwargs,
     ) -> list[dict]:
-        """分页导出指定会话历史消息到 JSON 文件，只读。"""
+        """分页导出指定会话历史消息到 JSON 文件，可按最近天数筛选，只读。"""
+        cutoff_ms = None
+        if days is not None:
+            days = int(days)
+            if days < 1:
+                raise ValueError('days 必须是大于等于 1 的整数')
+            cutoff_ms = int((time.time() - days * 24 * 60 * 60) * 1000)
         messages = []
         cursor = 0
         for _ in range(max(1, int(max_pages))):
@@ -2514,6 +2521,14 @@ class DouyinAPI:
                 **kwargs,
             )
             messages.extend(page)
+            if cutoff_ms is not None:
+                page_timestamps = [
+                    message.get('timestamp_ms')
+                    for message in page
+                    if isinstance(message.get('timestamp_ms'), (int, float))
+                ]
+                if page_timestamps and min(page_timestamps) <= cutoff_ms:
+                    break
             if not page or not next_cursor or next_cursor == cursor:
                 break
             cursor = next_cursor
@@ -2525,6 +2540,12 @@ class DouyinAPI:
             message.get('index_in_conversation') if isinstance(message.get('index_in_conversation'), (int, float)) else float('inf'),
             message.get('server_message_id') if isinstance(message.get('server_message_id'), (int, float)) else float('inf'),
         ))
+        if cutoff_ms is not None:
+            messages = [
+                message for message in messages
+                if isinstance(message.get('timestamp_ms'), (int, float))
+                and message['timestamp_ms'] >= cutoff_ms
+            ]
         output = os.path.abspath(output_path)
         os.makedirs(os.path.dirname(output), exist_ok=True)
         with open(output, 'w', encoding='utf-8') as file:
