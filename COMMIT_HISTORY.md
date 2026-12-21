@@ -14,6 +14,20 @@
 
 ---
 
+## f992f36 — Add recent-days filter for private history
+
+- 提交时间：2026-12-21
+- 修改内容：
+  - 新增 `days（最近天数参数）`，支持筛选最近 N 天的私信消息；
+  - 新增 `ask_days（交互询问导出天数的函数）`，选择会话后可直接输入最近天数；
+  - 修改 `export_private_history（分页导出私信历史记录的函数）`，按照 `timestamp_ms（消息时间戳）` 过滤历史消息；
+  - 当分页数据已经早于 `cutoff_ms（筛选截止时间的毫秒时间戳）` 时停止继续请求更早页面；
+  - 保留空输入导出全部历史的行为；
+  - 增加 `--days（最近天数命令行参数）`，支持非交互方式指定天数；
+  - 导出文件仍按照会话名称和 `short_id（会话短 ID）` 更新对应 JSON 文件。
+- 影响文件：`dy_apis/douyin_api.py（抖音接口封装文件）`、`private_history.py（私信历史导出脚本）`。
+- 验证结果：最近天数过滤测试通过；Python 编译检查通过；2 个项目测试通过。
+
 ## 5f05c19 — Cache names and export history per conversation
 
 - 提交时间：2026-12-21
