@@ -40,8 +40,6 @@ HOST_ABOGUS_CONFIGS = {
 
 HOST_APP_IDS = {
     "www.douyin.com": (6383, 11881),
-    "live.douyin.com": (6383, 7571),
-    "creator.douyin.com": (2906, 33638),
     "login.douyin.com": (6383, 6241),
 }
 DEFAULT_HOST = "www.douyin.com"

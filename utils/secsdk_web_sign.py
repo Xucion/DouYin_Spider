@@ -42,12 +42,12 @@ canonical_query 规范化规则（逐字符探针实测）
 受保护接口（来自 SDK 的 webSign 策略配置，www.douyin.com）
   GET : /aweme/v1/web/aweme/detail/、/aweme/v1/web/aweme/post/、
         /aweme/v1/web/aweme/favorite/、/aweme/v1/web/aweme/listcollection/、
-        /aweme/v1/web/mix/aweme/、/aweme/v1/web/tab/feed/、
+        /aweme/v1/web/mix/aweme/、
         /aweme/v1/web/mix/list/、/aweme/v1/web/music/aweme/、
         /aweme/v1/web/music/list/、/aweme/v1/web/mix/detail/、
         /aweme/v1/web/mix/listcollection/、/aweme/v1/web/music/detail/、
         /aweme/v1/web/collects/list/、/aweme/v1/web/collects/video/list/
-  POST: 前 6 条同上
+  POST: 前 5 条同上
 """
 
 import hashlib
@@ -64,7 +64,6 @@ PROTECTED_PATHS_GET = (
     "/aweme/v1/web/aweme/favorite/",
     "/aweme/v1/web/aweme/listcollection/",
     "/aweme/v1/web/mix/aweme/",
-    "/aweme/v1/web/tab/feed/",
     "/aweme/v1/web/mix/list/",
     "/aweme/v1/web/music/aweme/",
     "/aweme/v1/web/music/list/",
@@ -80,7 +79,6 @@ PROTECTED_PATHS_POST = (
     "/aweme/v1/web/aweme/favorite/",
     "/aweme/v1/web/aweme/listcollection/",
     "/aweme/v1/web/mix/aweme/",
-    "/aweme/v1/web/tab/feed/",
 )
 
 # encodeURIComponent 的非编码集合。Python 的 quote 本身就不编码 A-Za-z0-9_.-~，

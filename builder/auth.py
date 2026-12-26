@@ -1,10 +1,8 @@
 import base64
-import http.cookiejar
 import hashlib
 import json
 import os
 import time
-import uuid
 
 from dy_apis import douyin_api
 from utils.dy_util import (trans_cookies, generate_msToken, generate_dynamic_msToken,
@@ -70,16 +68,7 @@ class DouyinAuth:
         self._webid = ""         # 真实设备号缓存
         self._webid_resolving = False
         self._ms_cache = ""
-        self._creator_ms_cache = ""
-        self._creator_ms_ts = 0      # 动态 msToken 缓存
         self._ms_ts = 0          # 缓存时间戳
-        # PC IM obtains a short-lived identity-security token immediately
-        # before message/send.  Keep it on the same Auth instance so callers
-        # can reuse a token during a burst, while retaining the device id
-        # returned alongside it for the protobuf header map.
-        self.identity_security_token = ""
-        self.identity_security_device_id = ""
-        self.identity_security_token_ts = 0
         # Passport's encrypted account_sdk_source_info is a page-session
         # measurement.  Chrome reuses it across challenge/send_code/sms_login;
         # keep the cached value and the two role-specific ``browser.t`` values
@@ -92,30 +81,12 @@ class DouyinAuth:
         # window the token is rotated by /web/common on Chrome's timer, not by
         # the generic 600-second /web/r/token cache path.
         self._ms_pinned = False
-        self._ecdh_cache = {}    # (aid, origin) -> 32 字节 HMAC 密钥 / None
-        self.http = None          # creator 全链路持久 curl_cffi Session
+        self.http = None          # 持久 curl_cffi Session
         self._http_seeded = False
         self._session_cookie_names = set()
         self._session_cookie_scopes = {}
         self._session_cookie_values = {}
-        self.creator_csrf_token = ""
-        self.creator_bootstrapped = False
-        # Capability verification is intentionally separate from capability
-        # construction.  A shared Auth/session can be wired for live or
-        # creator traffic without having contacted those services yet.
-        self.live_rest_verified = False
-        self.live_websocket_connected = False
-        self.live_websocket_verified = False
         self.main_read_verified = False
-        self.creator_read_verified = False
-        self.creator_upload_verified = False
-        self.publish_attempted = False
-        self.publish_server_verified = False
-        # Optional wire-exact Cookie header captured from the browser.  This
-        # deliberately stays separate from the CookieJar: duplicate names
-        # with different scopes must survive exactly as sent by Chromium.
-        self._creator_cookie_override = ""
-        self._creator_cookie_template = []
 
     def perepare_auth(self, cookieStr: str, web_protect_: str = "", keys_: str = ""):
         self.cookie = trans_cookies(cookieStr)
@@ -171,14 +142,6 @@ class DouyinAuth:
             self.cookie["_bd_ticket_crypt_doamin"] = "2"
         if not self.cookie.get("csrf_session_id"):
             self.cookie["csrf_session_id"] = _secrets.token_hex(16)
-        # 2026-10-18 浏览器实测：这些是用户交互后 JS 写的 UI 状态 cookie，
-        # 值固定/格式简单，服务端只校验存在性。fresh 会话补齐默认值。
-        if not self.cookie.get("SEARCH_RESULT_LIST_TYPE"):
-            self.cookie["SEARCH_RESULT_LIST_TYPE"] = '"single"'
-        if not self.cookie.get("live_use_vvc"):
-            self.cookie["live_use_vvc"] = '"false"'
-        if not self.cookie.get("publish_badge_show_info"):
-            self.cookie["publish_badge_show_info"] = "0,0,0,0"
         self._sync_cookie_str()
         if web_protect_ != "":
             web_protect_ = json.loads(json.loads(web_protect_)['data'])
@@ -195,16 +158,16 @@ class DouyinAuth:
     BROWSER_COOKIE_ORDER = (
         "bd_ticket_guard_client_web_domain", "n_mh", "has_biz_token",
         "__security_server_data_status", "_bd_ticket_crypt_doamin",
-        "SEARCH_RESULT_LIST_TYPE", "live_use_vvc", "store-region",
+        "store-region",
         "store-region-src", "d_ticket", "is_staff_user", "enter_pc_once",
         "hevc_supported", "passport_csrf_token", "passport_csrf_token_default",
         "UIFID", "uid_tt", "uid_tt_ss", "sid_tt", "sessionid", "sessionid_ss",
         "bd_ticket_guard_ts_sign_id", "__security_mc_1_s_sdk_crypt_sdk",
         "__security_mc_1_s_sdk_cert_key",
         "__security_mc_1_s_sdk_sign_data_key_web_protect", "is_dbsc",
-        "is_support_rtm_web_ts", "stream_recommend_feed_params",
+        "is_support_rtm_web_ts",
         "home_can_add_dy_2_desktop", "strategyABtestKey",
-        "publish_badge_show_info", "is_dash_user", "sid_guard",
+        "is_dash_user", "sid_guard",
         "session_tlb_tag", "sid_ucp_v1", "ssid_ucp_v1", "IsDouyinActive",
         "x-web-secsdk-uid", "ttwid", "csrf_session_id", "s_v_web_id",
         "odin_tt", "x_tt_token", "fpk1", "fpk2",
@@ -270,8 +233,8 @@ class DouyinAuth:
     @classmethod
     def from_cookie(cls, cookie_str, *, ticket=None, ts_sign=None,
                     client_cert=None, private_key=None, dtrait_blob=None,
-                    session_dtrait=None, bootstrap_creator=True, proxies=None):
-        """从完整 Cookie 构造 Auth；可选自动初始化 creator 子域状态。"""
+                    session_dtrait=None, proxies=None):
+        """从完整 Cookie 构造 Auth。"""
         # A pasted browser Cookie is often accompanied by the ticket-guard and
         # dtrait values in the project's .env.  Resolve those defaults here so
         # callers that only provide CK still receive the complete Auth object;
@@ -282,9 +245,7 @@ class DouyinAuth:
         except Exception:
             pass
         # Security material is session-bound.  Reusing a ticket/private key
-        # from a different account's `.env` alongside an explicitly pasted CK
-        # makes read calls appear healthy but causes creator writes to fail (or
-        # worse, binds the new CK to the old browser session).  Environment
+        # from a different account risks mixing sessions. Environment
         # defaults are therefore consumed only when the supplied CK is the same
         # CK stored in `.env`; callers can still override every field
         # explicitly.  Device dtrait is also kept scoped to the matching CK so
@@ -348,14 +309,12 @@ class DouyinAuth:
             except Exception:
                 pass
         auth.ensure_http_session()
-        if bootstrap_creator:
-            auth.bootstrap_creator_session(proxies=proxies)
         return auth
 
     @classmethod
     def from_qrcode_login(cls, *, timeout=300, show_qr=True, on_qrcode=None,
-                          bootstrap_creator=True, proxies=None):
-        """运行现有纯 HTTP 二维码登录，并返回可直接发布的 creator Auth。"""
+                          proxies=None):
+        """扫码登录并返回主站会话。"""
         from dy_apis.login_api import DYLoginApi
 
         auth = DYLoginApi().qrcode_login(
@@ -364,8 +323,6 @@ class DouyinAuth:
         )
         auth._proxies = proxies
         auth.ensure_http_session()
-        if bootstrap_creator:
-            auth.bootstrap_creator_session(proxies=proxies)
         return auth
 
     @classmethod
@@ -373,7 +330,7 @@ class DouyinAuth:
              code=None, auth=None, ticket=None, ts_sign=None,
              client_cert=None, private_key=None, dtrait_blob=None,
              session_dtrait=None, timeout=300, show_qr=True,
-             on_qrcode=None, bootstrap_creator=True, proxies=None):
+             on_qrcode=None, proxies=None):
         """Open one reusable Auth for cookie, QR, or phone login.
 
         This is the single high-level entry point for callers.  A supplied
@@ -418,13 +375,13 @@ class DouyinAuth:
                     supplied, ticket=ticket, ts_sign=ts_sign,
                     client_cert=client_cert, private_key=private_key,
                     dtrait_blob=dtrait_blob, session_dtrait=session_dtrait,
-                    bootstrap_creator=bootstrap_creator, proxies=proxies,
+                    proxies=proxies,
                 )
 
         if mode == "qrcode":
             return cls.from_qrcode_login(
                 timeout=timeout, show_qr=show_qr, on_qrcode=on_qrcode,
-                bootstrap_creator=bootstrap_creator, proxies=proxies,
+                proxies=proxies,
             )
 
         if not phone:
@@ -436,22 +393,8 @@ class DouyinAuth:
                 "提交手机号验证码必须传入发送验证码时返回的同一个 auth"
             )
         return cls.from_phone_login(
-            phone, code, auth=auth, bootstrap_creator=bootstrap_creator,
+            phone, code, auth=auth,
             proxies=proxies,
-        )
-
-    def live_auth(self, cookie_str=None):
-        """Return the live API session backed by this Auth.
-
-        Live REST and WebSocket endpoints accept the same main-site Cookie in
-        current captures.  Keeping the default on ``self`` avoids a second
-        login/session.  An explicit live Cookie remains available for legacy
-        deployments that deliberately use a separate browser profile.
-        """
-        if not str(cookie_str or "").strip():
-            return self
-        return type(self).from_cookie(
-            cookie_str, bootstrap_creator=False, proxies=self._proxies,
         )
 
     @classmethod
@@ -485,7 +428,7 @@ class DouyinAuth:
 
     @classmethod
     def from_phone_login(cls, phone, code, *, auth=None,
-                         bootstrap_creator=True, proxies=None):
+                         proxies=None):
         """Submit a code on the same auth returned by ``start_phone_login``."""
         from dy_apis.login_api import DYLoginApi
 
@@ -499,8 +442,6 @@ class DouyinAuth:
         api = DYLoginApi()
         api.phone_login(auth, phone, code)
         auth.ensure_http_session()
-        if bootstrap_creator:
-            auth.bootstrap_creator_session(proxies=proxies)
         return auth
 
     def ensure_http_session(self):
@@ -520,7 +461,7 @@ class DouyinAuth:
         }
         # These names are host-only in Chromium's www.douyin.com captures;
         # placing them on ``.douyin.com`` would leak page/device state to
-        # login, live and creator subdomains.  Keep the list local to avoid a
+        # other subdomains.  Keep the list local to avoid a
         # builder -> login_api import cycle during Auth construction.
         www_only = {
             "s_v_web_id", "__ac_nonce", "__ac_signature",
@@ -535,7 +476,7 @@ class DouyinAuth:
                 continue
             # A name may have been seeded on the old shared scope by a prior
             # call or by a response. Remove only the tracked Auth copy before
-            # moving it to its browser-accurate scope; creator host-only
+            # moving it to its browser-accurate scope; other host-only
             # copies are not tracked and are left untouched.
             old_scope = self._session_cookie_scopes.get(name)
             if old_scope and old_scope != scope:
@@ -548,9 +489,7 @@ class DouyinAuth:
             )
             self._session_cookie_values[name] = value
             self._session_cookie_scopes[name] = scope
-        # Remove only the shared-domain entries previously seeded by Auth;
-        # creator host-only/domain-scoped cookies belong to the creator
-        # template and must survive this synchronization.
+        # Remove only entries previously seeded by Auth.
         stale = self._session_cookie_names.difference(current)
         for name in stale:
             try:
@@ -591,14 +530,8 @@ class DouyinAuth:
             response = session.request_with_cookie_header(
                 method, url, cookie_header,
                 split_cookie_header=split_cookie_header,
-                on_fresh_cookies=self._refresh_creator_cookie_template,
                 **kwargs,
             )
-            # Explicit Cookie-header callers (currently creator parity paths)
-            # already receive scoped Set-Cookie updates through
-            # ``_refresh_creator_cookie_template``.  Do not flatten those
-            # host-only creator cookies into ``auth.cookie`` here; doing so
-            # would reseed them on the shared .douyin.com domain next time.
             return response
         response = session.request(method, url, **kwargs)
         # Keep the flattened mapping/provenance ledger in sync for legacy
@@ -612,250 +545,8 @@ class DouyinAuth:
             pass
         return response
 
-    def _refresh_creator_cookie_template(self, fresh_cookies):
-        """按 Chromium 的 Set-Cookie 更新时间重排模板中的同 scope occurrence。"""
-        if not fresh_cookies:
-            return
-
-        def scope_of(cookie):
-            if (
-                cookie.domain == "creator.douyin.com"
-                and not cookie.domain_specified
-            ):
-                return "host-only"
-            return cookie.domain.lstrip(".")
-
-        for cookie in fresh_cookies:
-            scope = scope_of(cookie)
-            if scope not in {"host-only", "creator.douyin.com", "douyin.com"}:
-                continue
-            matched = False
-            retained = []
-            for entry in self._creator_cookie_template:
-                if (
-                    not matched
-                    and entry["name"] == cookie.name
-                    and entry["scope"] == scope
-                    and entry["path"] == cookie.path
-                ):
-                    matched = True
-                    continue
-                retained.append(entry)
-            if matched or self._creator_cookie_template:
-                retained.append({
-                    "name": cookie.name,
-                    "scope": scope,
-                    "path": cookie.path,
-                })
-                self._creator_cookie_template = retained
-            if scope == "douyin.com" and self.cookie is not None:
-                self.cookie[cookie.name] = cookie.value
-        if self.cookie is not None:
-            self.cookie_str = "; ".join(
-                f"{name}={value}" for name, value in self.cookie.items()
-            )
-
     def cookie_header_for_url(self, url, method="GET"):
         return self.ensure_http_session().cookie_header(url, method=method)
-
-    def _set_host_only_cookie(self, host, name, value, *, path="/", secure=True):
-        """向 curl CookieJar 写入真正 host-only（无 Domain 属性）的 Cookie。"""
-        cookie = http.cookiejar.Cookie(
-            version=0, name=str(name), value=str(value), port=None,
-            port_specified=False, domain=str(host), domain_specified=False,
-            domain_initial_dot=False, path=path, path_specified=True,
-            secure=secure, expires=None, discard=True, comment=None,
-            comment_url=None, rest={}, rfc2109=False,
-        )
-        self.ensure_http_session().cookies.jar.set_cookie(cookie)
-
-    @property
-    def creator_cookie_str(self):
-        session = self.ensure_http_session()
-        # request_with_cookie_header() 会在同一把锁内临时清空 CookieJar；
-        # 先在锁内完成快照，避免封面轮询线程把主线程的 Cookie 读成空串。
-        with session.locked():
-            cookies = list(session.cookies.jar)
-        if self._creator_cookie_template:
-            used = set()
-            ordered = []
-
-            def matches(cookie, entry):
-                if cookie.name != entry["name"] or cookie.path != entry["path"]:
-                    return False
-                if entry["scope"] == "host-only":
-                    return (
-                        cookie.domain == "creator.douyin.com"
-                        and not cookie.domain_specified
-                    )
-                return cookie.domain.lstrip(".") == entry["scope"]
-
-            for entry in self._creator_cookie_template:
-                for index, cookie in enumerate(cookies):
-                    if index not in used and matches(cookie, entry):
-                        used.add(index)
-                        ordered.append(cookie)
-                        break
-
-            # Chromium appends cookies newly created after the captured
-            # request. Preserve the captured order first, then the CookieJar
-            # creation order for genuine response additions.
-            for index, cookie in enumerate(cookies):
-                if index not in used and (
-                    cookie.domain.lstrip(".") in {
-                        "douyin.com", "creator.douyin.com",
-                    }
-                ):
-                    ordered.append(cookie)
-            return "; ".join(
-                f"{cookie.name}={cookie.value}" for cookie in ordered
-            )
-        if self._creator_cookie_override:
-            return self._creator_cookie_override
-        used = set()
-
-        def take(name, predicate=lambda cookie: True):
-            for index, cookie in enumerate(cookies):
-                if index not in used and cookie.name == name and predicate(cookie):
-                    used.add(index)
-                    return cookie
-            return None
-
-        host_only = lambda cookie: (
-            cookie.domain == "creator.douyin.com" and not cookie.domain_specified
-        )
-        creator_domain = lambda cookie: cookie.domain.lstrip(".") == "creator.douyin.com"
-        shared_domain = lambda cookie: cookie.domain.lstrip(".") == "douyin.com"
-        ordered = []
-        for name, predicate in (
-            ("gd_random", host_only),
-            ("x-web-secsdk-uid", host_only),
-            ("gfkadpd", creator_domain),
-            ("_tea_utm_cache_2906", creator_domain),
-            ("csrf_session_id", host_only),
-            ("bd_ticket_guard_client_web_domain", shared_domain),
-            ("s_v_web_id", host_only),
-            ("s_v_web_id", shared_domain),
-            ("bd_ticket_guard_client_data", shared_domain),
-        ):
-            cookie = take(name, predicate)
-            if cookie is not None:
-                ordered.append(cookie)
-        # 主域其余 Cookie 保持扫码 Cookie 串的原始顺序。
-        for name in (self.cookie or {}):
-            cookie = take(name, shared_domain)
-            if cookie is not None:
-                ordered.append(cookie)
-        for index, cookie in enumerate(cookies):
-            if index not in used and (
-                cookie.domain.lstrip(".") in {"douyin.com", "creator.douyin.com"}
-            ):
-                ordered.append(cookie)
-        return "; ".join(f"{cookie.name}={cookie.value}" for cookie in ordered)
-
-    def import_creator_browser_cookies(self, cookie_header, cookie_store=None):
-        """导入 Chrome Cookie 线序，同时允许 Set-Cookie 动态刷新其值。
-
-        ``cookie_header`` 保留网络面板中的顺序和同名项；``cookie_store``
-        提供非 HttpOnly Cookie 的 domain/path，用于区分 host-only 与共享域。
-        HttpOnly 项在 creator 请求里均按共享 ``douyin.com`` 域处理。
-        """
-        session = self.ensure_http_session()
-        pairs = []
-        for part in str(cookie_header or "").split(";"):
-            name, separator, value = part.strip().partition("=")
-            if separator and name:
-                pairs.append((name, value))
-
-        scoped = []
-        for item in cookie_store or []:
-            name = str(item.get("name") or "")
-            if not name:
-                continue
-            domain = item.get("domain")
-            scoped.append({
-                "name": name,
-                "value": str(item.get("value") or ""),
-                "scope": "host-only" if domain is None else str(domain).lstrip("."),
-                "path": str(item.get("path") or "/"),
-            })
-
-        # CookieStore does not expose HttpOnly cookies. These creator cookies
-        # have stable scopes in Chrome captures and must not be left as the
-        # flattened shared-domain copies created by perepare_auth().
-        inferred_scopes = {
-            "gd_random": "host-only",
-            "csrf_session_id": "host-only",
-            "gfkadpd": "creator.douyin.com",
-            "_tea_utm_cache_2906": "creator.douyin.com",
-        }
-        for name, value in pairs:
-            scope = inferred_scopes.get(name)
-            if scope and not any(
-                item["name"] == name and item["value"] == value
-                for item in scoped
-            ):
-                scoped.append({
-                    "name": name, "value": value,
-                    "scope": scope, "path": "/",
-                })
-
-        # Bind each wire occurrence to a scope. Prefer the exact CookieStore
-        # value, but fall back to same-name occurrence order because a cookie
-        # can rotate between the captured request and the CookieStore read.
-        available = list(scoped)
-        template = []
-        for name, value in pairs:
-            match_index = next((
-                index for index, item in enumerate(available)
-                if item["name"] == name and item["value"] == value
-            ), None)
-            if match_index is None:
-                match_index = next((
-                    index for index, item in enumerate(available)
-                    if item["name"] == name
-                ), None)
-            if match_index is None:
-                scope = inferred_scopes.get(name, "douyin.com")
-                item = {"scope": scope, "path": "/"}
-            else:
-                item = available.pop(match_index)
-            template.append({
-                "name": name, "value": value,
-                "scope": item["scope"], "path": item["path"],
-            })
-
-        # Remove flattened/bootstrap copies and seed the exact values from the
-        # captured request. CookieStore is used only for scope metadata, never
-        # as a later-in-time value source.
-        template_names = {item["name"] for item in template}
-        for cookie in list(session.cookies.jar):
-            if cookie.name in template_names and cookie.domain.lstrip(".") in {
-                "douyin.com", "creator.douyin.com",
-            }:
-                try:
-                    session.cookies.jar.clear(
-                        cookie.domain, cookie.path, cookie.name,
-                    )
-                except KeyError:
-                    pass
-        for item in template:
-            if item["scope"] == "host-only":
-                self._set_host_only_cookie(
-                    "creator.douyin.com", item["name"], item["value"],
-                    path=item["path"],
-                )
-            else:
-                session.cookies.set(
-                    item["name"], item["value"],
-                    domain=f'.{item["scope"]}', path=item["path"], secure=True,
-                )
-        self._creator_cookie_override = ""
-        self._creator_cookie_template = [
-            {key: item[key] for key in ("name", "scope", "path")}
-            for item in template
-        ]
-        return self
 
     def mark_cookie_source(self, name, source, *, detail=""):
         """Record where a Cookie value came from.
@@ -890,27 +581,12 @@ class DouyinAuth:
         }
 
     def capability_report(self):
-        """Summarize what this Auth can safely drive right now.
-
-        The report is deliberately a capability/status view, not a promise
-        that the platform will accept every request (risk controls and room
-        state remain server-side).  It is useful for one-click workflows to
-        fail before a write operation when a required credential is absent.
-        """
+        """报告会话状态，不保证线上读取成功。"""
         try:
             from dy_apis.login_api import anonymous_cookie_evidence
             anonymous = anonymous_cookie_evidence(self)
         except Exception:
             anonymous = {}
-        publish_missing = [
-            label for attr, label in (
-                ("ticket", "ticket"), ("ts_sign", "ts_sign"),
-                ("private_key", "private_key"),
-            ) if not getattr(self, attr, None)
-        ]
-        if not (getattr(self, "dtrait_blob", None)
-                or getattr(self, "dtrait_profile", None)):
-            publish_missing.append("dtrait_blob/profile")
         return {
             "shared_auth": True,
             "cookie_count": len(self.cookie or {}),
@@ -918,25 +594,9 @@ class DouyinAuth:
             "read_only_ready": bool((self.cookie or {}).get("sessionid")),
             "main_read_verified": bool(self.main_read_verified),
             "anonymous_cookie_evidence": anonymous,
-            "creator_bootstrapped": bool(self.creator_bootstrapped),
-            "creator_read_verified": bool(self.creator_read_verified),
-            "creator_upload_material_ready": bool(self.creator_bootstrapped),
-            "creator_upload_verified": bool(self.creator_upload_verified),
             "one_click_read_paths": {
                 "main_site": bool(self.main_read_verified),
-                "live_rest": bool(self.live_rest_verified),
-                "creator_read": bool(self.creator_read_verified),
             },
-            "publish_security_ready": not publish_missing
-                and self.ticket_matches_session(),
-            "publish_security_missing": publish_missing,
-            "publish_attempted": bool(self.publish_attempted),
-            "publish_server_verified": bool(self.publish_server_verified),
-            "live_rest_uses_same_auth": True,
-            "live_rest_verified": bool(self.live_rest_verified),
-            "live_websocket_uses_same_auth": True,
-            "live_websocket_connected": bool(self.live_websocket_connected),
-            "live_websocket_verified": bool(self.live_websocket_verified),
             "verification_note": (
                 "wiring/session readiness is not business verification; verified flags"
                 " become true only after a real endpoint succeeds"
@@ -959,167 +619,10 @@ class DouyinAuth:
         value = getattr(self, "_dtrait_last_evidence", None)
         return dict(value) if isinstance(value, dict) else None
 
-    def bootstrap_creator_session(self, proxies=None):
-        """模拟主域登录后进入 creator 页时的服务端/JS Cookie 初始化。
-
-        保留 host-only 与 `.douyin.com` 同名 Cookie，不能再压平成一个 dict。
-        """
-        if self.creator_bootstrapped:
-            return self
-        from builder.header import HeaderBuilder
-        from utils.dy_util import generate_s_v_web_id
-
-        session = self.ensure_http_session()
-        origin = "https://creator.douyin.com"
-        referer = origin + "/creator-micro/content/upload"
-        navigation_headers = {
-            "sec-ch-ua-platform": HeaderBuilder.sec_ch_ua_platform,
-            "upgrade-insecure-requests": "1",
-            "user-agent": HeaderBuilder.ua,
-            "accept": (
-                "text/html,application/xhtml+xml,application/xml;q=0.9,"
-                "image/avif,image/webp,image/apng,*/*;q=0.8,"
-                "application/signed-exchange;v=b3;q=0.7"
-            ),
-            "sec-ch-ua": HeaderBuilder.sec_ch_ua,
-            "sec-ch-ua-mobile": "?0",
-            "sec-fetch-site": "none",
-            "sec-fetch-mode": "navigate",
-            "sec-fetch-user": "?1",
-            "sec-fetch-dest": "document",
-            "accept-language": HeaderBuilder.accept_language,
-            "priority": "u=0, i",
-        }
-        response = session.get(
-            referer, headers=navigation_headers, verify=False, proxies=proxies,
-        )
-        response.raise_for_status()
-
-        # Creator's first authenticated API fan-out contains one important
-        # server-issued anonymous value that is not derivable from the CK:
-        # ``odin_tt``.  Chromium receives it from the oversea judgment
-        # endpoint (``Set-Cookie: odin_tt=...; Domain=.douyin.com``) and then
-        # reuses it for subsequent creator/passport requests.  A plain CK may
-        # legitimately omit this cookie, so perform the same read-only
-        # bootstrap hop before constructing the creator cookie template.
-        # Never synthesize a replacement; only an actual response can mark
-        # the value as proven.
-        oversea_headers = {
-            "origin": origin,
-            "accept": "*/*",
-            "sec-fetch-site": "same-origin",
-            "sec-fetch-mode": "cors",
-            "sec-fetch-dest": "empty",
-            "referer": referer,
-            "user-agent": HeaderBuilder.ua,
-            "accept-language": HeaderBuilder.accept_language,
-        }
-        try:
-            oversea = session.get(
-                origin + "/aweme/v1/web/oversea/judgment/",
-                headers=oversea_headers, verify=False, proxies=proxies,
-                timeout=20,
-            )
-            # curl_cffi's jar receives Set-Cookie automatically, but Auth's
-            # flattened mapping and provenance ledger need the explicit merge.
-            from utils.passport import merge_set_cookies
-            merge_set_cookies(self, oversea.cookies.get_dict())
-            if oversea.status_code >= 400:
-                oversea.raise_for_status()
-        except Exception:
-            # This endpoint is a creator-side enrichment hop, not the login
-            # credential itself.  Keep CK-only read/live usage available when
-            # an edge omits it; publish/security checks still report whatever
-            # material is actually present instead of fabricating odin_tt.
-            pass
-
-        host = "creator.douyin.com"
-        # 页面脚本创建的 host-only Cookie；gd_random 由 document Set-Cookie 产生。
-        # document 已写入 `.creator.douyin.com` 版本；浏览器随后由 secsdk 写成
-        # host-only x-web-secsdk-uid，因此删掉前者，保留 `.douyin.com` 主域版本。
-        for cookie in list(session.cookies.jar):
-            if (cookie.name == "x-web-secsdk-uid"
-                    and cookie.domain in {"creator.douyin.com", ".creator.douyin.com"}
-                    and cookie.domain_specified):
-                try:
-                    session.cookies.jar.clear(cookie.domain, cookie.path, cookie.name)
-                except KeyError:
-                    pass
-        self._set_host_only_cookie(host, "x-web-secsdk-uid", str(uuid.uuid4()))
-        current_names = {cookie.name for cookie in session.cookies.jar}
-        if "gfkadpd" not in current_names:
-            session.cookies.set(
-                "gfkadpd", "2906,33638", domain=".creator.douyin.com",
-                path="/", secure=True,
-            )
-        if "_tea_utm_cache_2906" not in current_names:
-            session.cookies.set(
-                "_tea_utm_cache_2906", "undefined",
-                domain=".creator.douyin.com", path="/", secure=True,
-            )
-
-        csrf_headers = {
-            "x-secsdk-csrf-request": "1",
-            "referer": referer,
-            "user-agent": HeaderBuilder.ua,
-            "x-secsdk-csrf-version": "1.2.22",
-            "accept": "*/*",
-            "accept-language": HeaderBuilder.accept_language,
-        }
-        csrf_response = session.head(
-            origin + "/web/api/media/anchor/search",
-            headers=csrf_headers, verify=False, proxies=proxies,
-        )
-        token_header = csrf_response.headers.get("X-Ware-Csrf-Token", "")
-        parts = token_header.split(",")
-        self.creator_csrf_token = parts[1] if len(parts) > 1 else ""
-        self._set_host_only_cookie(host, "s_v_web_id", generate_s_v_web_id())
-        self.creator_bootstrapped = True
-        return self
-
     def close(self):
         if self.http is not None:
             self.http.close()
             self.http = None
-
-
-    def ticket_matches_session(self):
-        """校验 ts_sign 与当前 cookie 是否同属一次登录。
-
-        cookie 里的 `bd_ticket_guard_ts_sign_id` 就是 ts_sign 的前缀。二者对不上
-        说明 ticket 和 cookie 来自不同次登录，create_v2 这类强校验接口会直接失败，
-        且报错信息（403 空响应 / status_code 4）完全看不出根因。提前拦下来报清楚。
-        """
-        if not self.ts_sign:
-            return False
-        sign_id = (self.cookie or {}).get("bd_ticket_guard_ts_sign_id")
-        if not sign_id:
-            return True  # 没有该 cookie 时无从判断，交给服务端
-        return self.ts_sign.startswith(sign_id)
-
-    def ecdh_key(self, aid=6383, origin="https://www.douyin.com"):
-        """bd-ticket-guard HMAC 密钥（ECDH + HKDF），失败返回 None 由调用方回退 ECDSA。
-
-        证书按 (aid, origin) 缓存：不同子域下发的 aid 不同，密钥不通用。
-        """
-        if not self.private_key:
-            return None
-        cache_key = (aid, origin)
-        if cache_key in self._ecdh_cache:
-            return self._ecdh_cache[cache_key]
-        key = None
-        try:
-            from utils.bd_ticket import derive_ecdh_key, fetch_server_cert
-            from builder.header import HeaderBuilder
-            cert, _sn = fetch_server_cert(
-                aid, self.cookie_str, origin=origin, user_agent=HeaderBuilder.ua,
-            )
-            self.server_cert = cert
-            key = derive_ecdh_key(self.private_key, cert)
-        except Exception:
-            key = None
-        self._ecdh_cache[cache_key] = key
-        return key
 
     @property
     def webid(self):
@@ -1160,7 +663,7 @@ class DouyinAuth:
             except Exception:
                 blob = None
         # A captured complete header is safe only for non-strict legacy
-        # callers.  Strict login/publish paths must rebuild the second AES
+        # callers.  Strict login paths must rebuild the second AES
         # segment for the current pathname and therefore cannot reuse a
         # static whole header.
         if not blob and self.session_dtrait and allow_static and not strict:
@@ -1170,7 +673,7 @@ class DouyinAuth:
                 raise RuntimeError(
                     "缺少可按 path 重算的 dtrait 设备素材；请配置 DY_DTRAIT_BLOB "
                     "或使用内置 dtrait_profile，"
-                    "发布接口禁止省略 x-tt-session-dtrait"
+                    "登录请求不能省略 x-tt-session-dtrait"
                 )
             return None
         try:
@@ -1309,7 +812,7 @@ class DouyinAuth:
     @property
     def msToken(self):
         """惰性获取 msToken：首次/过期时自动纯算换取真 token（绑定本会话 ttwid），失败回退随机。
-        这样 search 等需要 msToken 的调用无需手动准备，缺失/过期会自动补上。"""
+        这样需要 msToken 的调用无需手动准备，缺失/过期会自动补上。"""
         now = time.time()
         if self._ms_cache and (self._ms_pinned or now - self._ms_ts < _MS_TTL):
             return self._ms_cache
@@ -1323,32 +826,6 @@ class DouyinAuth:
             self._ms_ts = now
             return tok
         return self._ms_cache or generate_msToken()
-
-    @property
-    def creator_msToken(self):
-        """creator.douyin.com 域的 msToken（ms_appid=2906 轮换，184 字符）。
-
-        浏览器 creator 页的 mssdk 轮换与主站 6383 分开（2026-10-17 实测）；
-        create_v2 等 creator 域接口必须带这个版本。
-        """
-        now = time.time()
-        if self._creator_ms_cache and now - self._creator_ms_ts < _MS_TTL:
-            return self._creator_ms_cache
-        tok = ""
-        try:
-            tok = generate_dynamic_msToken(ttwid=self._ttwid, creator=True)
-        except Exception:
-            tok = ""
-        if tok:
-            self._creator_ms_cache = tok
-            self._creator_ms_ts = now
-        return self._creator_ms_cache or self.msToken
-
-    @creator_msToken.setter
-    def creator_msToken(self, value):
-        if value:
-            self._creator_ms_cache = value
-            self._creator_ms_ts = time.time()
 
     @msToken.setter
     def msToken(self, value):

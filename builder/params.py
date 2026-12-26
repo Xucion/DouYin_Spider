@@ -4,8 +4,9 @@ from utils.dy_util import generate_webid, generate_msToken, splice_url, generate
 
 
 class Params:
-    def __init__(self, params: dict[str, str] = {}):
-        self.params = params
+    def __init__(self, params: dict[str, str] | None = None):
+        # 不能让私信监听的会话参数泄漏到下一次作品或通知请求。
+        self.params = dict(params or {})
 
     def with_platform(self, round_trip_time='0', auth=None, url="",
                       uifid=True, verify_fp=True,
@@ -81,71 +82,6 @@ class Params:
             self.params['fp'] = fp
         return self
 
-    def with_live_platform(self, round_trip_time='50'):
-        """live.douyin.com 上电商类接口的公共 query 组。
-
-        照 2026-08-17 `/live/promotions/pop/v3/` 的浏览器实录，与主站
-        `with_platform()` 有四处不同，**不要为了统一而抹掉**：
-
-        - `version_code` / `version_name` 是直播 SDK 的 `320100` / `32.1.0`
-          （主站那批是 `170400` / `17.4.0`）
-        - `support_dash` 是 `0`（主站是 `1`）
-        - `round_trip_time` 实录是 `50`（主站是 `0`）
-        - `cpu_core_num` 紧跟 `support_dash`，而主站是排在 `os_version` 之后
-        """
-        params = {
-            'update_version_code': '170400',
-            'pc_client_type': '1',
-            'pc_libra_divert': 'Windows',
-            'support_h265': '1',
-            'support_dash': '0',
-            'cpu_core_num': get_profile()["cpu_core_num"],
-            'version_code': '320100',
-            'version_name': '32.1.0',
-            'cookie_enabled': 'true',
-            'screen_width': get_profile()["screen_width"],
-            'screen_height': get_profile()["screen_height"],
-            'browser_language': 'zh-CN',
-            'browser_platform': 'Win32',
-            'browser_name': get_profile()["browser_name"],
-            'browser_version': get_profile()["browser_version"],
-            'browser_online': 'true',
-            'engine_name': 'Blink',
-            'engine_version': get_profile()["engine_version"],
-            'os_name': 'Windows',
-            'os_version': '10',
-            'device_memory': get_profile()["device_memory"],
-            'platform': 'PC',
-            'downlink': '10',
-            'effective_type': '4g',
-            'round_trip_time': round_trip_time,
-        }
-        self.params.update(params)
-        return self
-
-    def with_creator_platform(self):
-        """创作者中心（creator.douyin.com）接口的固定 query 组。
-
-        实测抓包（2026-08-15）：browser_name=Mozilla、browser_version 取 navigator.appVersion
-        （即 UA 去掉 "Mozilla/" 前缀）、aid=1128、带 timezone_name / support_h265，
-        不带 device_platform / channel。
-        """
-        params = {
-            'cookie_enabled': 'true',
-            'screen_width': get_profile()["screen_width"],
-            'screen_height': get_profile()["screen_height"],
-            'browser_language': 'zh-CN',
-            'browser_platform': 'Win32',
-            'browser_name': 'Mozilla',
-            'browser_version': get_profile()["ua"].replace('Mozilla/', '', 1),
-            'browser_online': 'true',
-            'timezone_name': 'Asia/Shanghai',
-            'aid': '1128',
-            'support_h265': '1',
-        }
-        self.params.update(params)
-        return self
-
     def update_params(self, params):
         self.params.update(params)
         return self
@@ -162,7 +98,7 @@ class Params:
 
     def with_a_bogus(self, data=None, host='www.douyin.com'):
         """算 a_bogus。host 必须是本次请求的子域：签名里内嵌 (aid, page_id)，
-        www / live / creator 三套值不同，用错了强校验接口会判人机验证。
+        本连接器只使用主站参数。
         """
         query = splice_url(self.get())
         if data is not None:

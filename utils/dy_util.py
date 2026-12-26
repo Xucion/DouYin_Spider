@@ -1,11 +1,8 @@
-import hashlib
 import os
 import re
 import time
-import json
 import random
-import base64
-import urllib
+import urllib.parse
 
 from utils import http_client as requests
 requests.packages.urllib3.disable_warnings()
@@ -66,24 +63,10 @@ def bind_cookie_owner(cookie, owner):
     return cookie
 
 
-# 私信传obj, 其他的拼接
-def generate_req_sign(e, priK):
-    """bd-ticket-guard ECDSA req_sign。"""
-    from utils.bd_ticket import get_req_sign
-    return get_req_sign(e, priK)
-
-
 # query, data都是拼接字符串
 def generate_a_bogus(query, data="", host="www.douyin.com"):
     """a_bogus。host 决定签名里内嵌的 (aid, page_id)，各子域不同。"""
     return _pure_sign().sign_query(query, data, host=host)
-
-
-def generate_signature(room_id, user_unique_id):
-    """直播 X-Bogus。"""
-    raw_string = f"live_id=1,aid=6383,version_code=180800,webcast_sdk_version=1.0.15,room_id={room_id},sub_room_id=,sub_channel_id=,did_rule=3,user_unique_id={user_unique_id},device_platform=web,device_type=,ac=,identity=audience"
-    x_ms_stub = hashlib.md5(raw_string.encode("utf-8")).hexdigest()
-    return _xb_sign().sign(x_ms_stub)
 
 
 # 传递私钥
@@ -91,17 +74,6 @@ def generate_ree_key(prik):
     """bd-ticket-guard """
     from utils.bd_ticket import get_ree_key
     return get_ree_key(prik)
-
-
-# 传递query, ticket, ts_sign, priK
-def generate_bd_ticket_client_data(api, ticket, ts_sign, priK, ecdh_key=None,
-                                   timestamp=None, t_trust=None):
-    """:return: (client_data_b64, algo_type)"""
-    from utils.bd_ticket import generate_bd_ticket_client_data as _gen
-    return _gen(
-        api, ticket, ts_sign, priK, ecdh_key=ecdh_key, timestamp=timestamp,
-        t_trust=t_trust,
-    )
 
 
 def generate_msToken(randomlength=107):
@@ -123,7 +95,6 @@ def generate_dynamic_msToken(ttwid=None, proxies=None, creator=False):
 
 
 _pure_signer = None
-_xb_signer = None
 
 
 def _pure_sign():
@@ -132,20 +103,6 @@ def _pure_sign():
         from utils.ab_pure import ABogusPureSigner
         _pure_signer = ABogusPureSigner(fixed=False)
     return _pure_signer
-
-
-def _xb_sign():
-    global _xb_signer
-    if _xb_signer is None:
-        from utils.xbogus_pure import XbogusSigner
-        _xb_signer = XbogusSigner()
-    return _xb_signer
-
-
-def generate_a_bogus_pure(api_path, query):
-    """a_bogus"""
-    return _pure_sign().sign(f'https://www.douyin.com{api_path}?{query}')
-
 
 
 _SV_CHARSET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
@@ -235,11 +192,6 @@ def generate_csrf_token(cookies_str, origin='https://www.douyin.com',
         return parts[1], parts[4]
     except Exception as e:
         return csrf_token_1, csrf_token_2
-
-
-def generate_millisecond():
-    millis = int(round(time.time() * 1000))
-    return millis
 
 
 def splice_url(params):

@@ -85,9 +85,9 @@ def recent_output_path(output_path, days):
 
 
 def ask_days():
-    """交互询问要导出的最近天数；留空表示导出全部历史。"""
+    """交互询问要导出的最近天数；留空不按天数筛选。"""
     while True:
-        value = input('请输入要导出的最近天数（直接回车导出全部）：').strip()
+        value = input('请输入要导出的最近天数（直接回车不按天数筛选）：').strip()
         if not value:
             return None
         try:
@@ -156,7 +156,7 @@ def main():
         recent_output_path=str(recent_path) if recent_path else None,
     )
     if days:
-        print(f'已更新完整历史：{os.path.abspath(output_path)}')
+        print(f'已更新累计历史：{os.path.abspath(output_path)}')
         print(f'已导出 {len(messages)} 条最近 {days} 天消息：{os.path.abspath(recent_path)}')
     else:
         print(f'已更新 {len(messages)} 条消息：{os.path.abspath(output_path)}')

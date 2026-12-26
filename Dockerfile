@@ -1,24 +1,16 @@
-FROM python:3.10-slim
+FROM python:3.11-slim
 
 WORKDIR /app
-
-RUN apt-get update && apt-get install -y \
-    curl \
-    gnupg \
-    build-essential \
-    git \
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs \
     && rm -rf /var/lib/apt/lists/*
-
-RUN python --version
-
 COPY requirements.txt .
-
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY . .
-
-EXPOSE 5000
-
+COPY builder/ builder/
+COPY dy_apis/ dy_apis/
+COPY utils/ utils/
+COPY main.py private_history.py ./
 ENV PYTHONUNBUFFERED=1
 
-CMD ["python", "main.py"]
+ENTRYPOINT ["python", "private_history.py"]
+CMD ["--help"]

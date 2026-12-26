@@ -79,6 +79,8 @@ def build_im_envelope(command: int, inbox_type: int, body: bytes) -> bytes:
         ("deviceId", "0"),
         ("is-retry", "0"),
     ]
+    # 单会话详情沿用原先独立的请求版本；其余历史读取保持不变。
+    detail = command == 610
     wrapped = pb_msg(command, body)
     parts = [
         pb_int(1, command, always=True),
@@ -86,13 +88,13 @@ def build_im_envelope(command: int, inbox_type: int, body: bytes) -> bytes:
         pb_str(3, "0.1.8"),
         pb_int(5, 3, always=True),
         pb_int(6, inbox_type, always=True),
-        pb_str(7, "0d50935:feat/pc-im-group"),
+        pb_str(7, "0d50935:feat/pc-im-groupB" if detail else "0d50935:feat/pc-im-group"),
         pb_msg(8, wrapped),
         pb_str(9, "0"),
         pb_str(11, "douyin_pc"),
         pb_str(14, "360000"),
         *(pb_msg(15, _header_entry(key, value)) for key, value in headers),
-        pb_int(18, 1, always=True),
+        pb_int(18, 4 if detail else 1, always=True),
         pb_str(21, "douyin_web"),
         pb_str(22, "web_sdk"),
     ]
@@ -240,3 +242,16 @@ def parse_chat_message(raw: bytes) -> dict[str, Any]:
         "content": parse_content(raw_content),
         "content_raw": raw_content,
     }
+
+
+def parse_push_message(data: bytes) -> dict[str, Any] | None:
+    """只解析 WebSocket 的新私信推送；与历史导出复用同一消息格式。"""
+    frame = parse_proto(data)
+    if as_text(frame, 7) != 'pb':
+        return None
+    # PushFrame.payload → Response.body → new_message_notify → message
+    response = nested(frame, 8)
+    body = nested(response, 6) if response else None
+    notification = nested(body, 500) if body else None
+    raw = first(notification.get(5)) if notification else None
+    return parse_chat_message(raw) if isinstance(raw, bytes) and raw else None

@@ -1,0 +1,10 @@
+*
+!requirements.txt
+!builder/
+!dy_apis/
+!utils/
+!main.py
+!private_history.py
+**/__pycache__/
+**/*.pyc
+**/.env*

@@ -1,5 +1,4 @@
 import hashlib
-import json
 import time
 
 import websocket
@@ -9,7 +8,7 @@ from dy_apis.douyin_api import DouyinAPI
 from builder.auth import DouyinAuth
 from builder.header import HeaderBuilder
 from builder.params import Params
-from static import Live_pb2, Response_pb2
+from utils.im_wire import IMWireError, parse_push_message
 
 
 class DouyinRecvMsg:
@@ -20,7 +19,8 @@ class DouyinRecvMsg:
     RECONNECT_BACKOFF_START = 1.0
     RECONNECT_BACKOFF_MAX = 30.0
 
-    def __init__(self, auth: DouyinAuth, auto_reconnect=True):
+    def __init__(self, auth: DouyinAuth, auto_reconnect=True, *, on_event=None):
+        self.on_event = on_event
         self.auto_reconnect = auto_reconnect
         self.auth = auth
         self.ws = None
@@ -46,39 +46,23 @@ class DouyinRecvMsg:
         print("WebSocket connection open.")
 
     def on_message(self, ws, message):
-        frame = Live_pb2.PushFrame()
-        frame.ParseFromString(message)
-        if frame.payloadType == 'pb':
-            response = Response_pb2.Response()
-            response.ParseFromString(frame.payload)
-            sender = response.body.new_message_notify.message.sender
-            content = response.body.new_message_notify.message.content
-            msg_type = response.body.new_message_notify.message.message_type
-            conversation_id = response.body.new_message_notify.message.conversation_id
-            index = response.body.new_message_notify.message.index_in_conversation
-            content = json.loads(content)
-            if msg_type == 7:
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】文本消息:{content["text"]}')
-            elif msg_type == 5:
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】用户表情包消息:{content["url"]["url_list"][0]}')
-            elif msg_type == 17:
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】语音信息:{content["resource_url"]["url_list"][0]}')
-            elif msg_type == 27:
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】图片信息:{content["resource_url"]["origin_url_list"][0]}')
-            elif msg_type == 8:
-                print(f'【消息编号:{index}】【聊天室ID:{conversation_id}】【来自:{sender}】分享视频信息:视频ID{content["itemId"]}')
-            elif msg_type == 50001:
-                print(f'对方已读，消息标号:{content["read_index"]}')
-        elif frame.payloadType == 'text/json':
-            print(json.loads(frame.payload))
+        if not isinstance(message, bytes):
+            return
+        try:
+            event = parse_push_message(message)
+        except IMWireError:
+            return
+        if event is None:
+            return
+        DouyinAPI._add_private_aweme_url(event)
+        if self.on_event is not None:
+            self.on_event(event)
+        else:
+            # 不将聊天内容、附件地址或账号标识输出到日志。
+            print(f"收到私信事件，类型：{event['message_type']}")
 
     def on_error(self, ws, error):
-        print("\033[31m### error ###")
-        print(error)
-        print("### ===error=== ###\033[m")
-        # 原写法是 `A or B and self.auto_reconnect`，按优先级等于 `A or (B and ...)`，
-        # 于是 ConnectionRefusedError 会绕过 auto_reconnect 开关无条件重连。
-        # 另外用 type()== 判断会漏掉子类，改 isinstance。
+        print(f"WebSocket error: {type(error).__name__}")
         if not self.auto_reconnect:
             return
         if isinstance(error, (ConnectionRefusedError,
@@ -89,9 +73,7 @@ class DouyinRecvMsg:
             self._should_reconnect = True
 
     def on_close(self, ws, close_status_code, close_msg):
-        print("\033[31m### closed ###")
-        print(f"status_code: {close_status_code}, msg: {close_msg}")
-        print("### ===closed=== ###\033[m")
+        print(f"WebSocket closed: {close_status_code}")
 
     def stop(self):
         """外部主动停止：关掉当前连接并让 start() 的重连循环退出。"""
@@ -134,7 +116,7 @@ class DouyinRecvMsg:
                 self.ws.close()
                 break
             except Exception as e:
-                print(f"\033[31m### run_forever 异常: {type(e).__name__}: {e} ###\033[m")
+                print(f"\033[31m### run_forever 异常: {type(e).__name__} ###\033[m")
                 try:
                     self.ws.close()
                 except Exception:
@@ -150,14 +132,3 @@ class DouyinRecvMsg:
             except KeyboardInterrupt:
                 break
             backoff = min(backoff * 2, self.RECONNECT_BACKOFF_MAX)
-
-
-if __name__ == '__main__':
-    # websocket.enableTrace(True)
-    web_protect_str = r''
-    keys_str = r''
-    cookies_str = r''
-    auth_ = DouyinAuth()
-    auth_.perepare_auth(cookies_str, web_protect_str, keys_str)
-    douyinMsg = DouyinRecvMsg(auth_)
-    douyinMsg.start()
