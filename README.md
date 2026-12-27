@@ -19,6 +19,27 @@
 
 ## 使用
 
+### 1. 首次同步前：配置抖音 Cookie
+
+**配置位置：仓库根目录的 `.env`（与 `private_history.py` 同级），填写 `DY_COOKIES`（抖音主站登录 Cookie）。**
+如果已有 `.env`，直接编辑该文件；如果没有，在仓库根目录执行以下命令，从 [.env.example](.env.example) 创建本地配置：
+
+```bash
+test -e .env || cp .env.example .env
+```
+
+用文本编辑器打开 `.env`，将自己已登录的抖音网页版请求中 `Cookie` 请求头的完整值粘贴到等号后。
+保留分号分隔的所有键值对，写在同一行，不要带 `Cookie:` 前缀。以下仅为格式示例：
+
+```dotenv
+DY_COOKIES="key1=value1; key2=value2; key3=value3"
+```
+
+如改用扫码登录，将该项留空，并确保终端环境中也未设置同名变量。
+不要把真实 Cookie 写入 `.env.example`。
+
+### 2. 安装依赖并查看帮助
+
 建议 Python 3.11，部分登录流程依赖 Node.js。在仓库根目录执行：
 
 ```bash
@@ -28,8 +49,10 @@ python3.11 -m venv .venv
 ```
 
 直接运行 `main.py` 或默认启动 Docker 镜像只显示帮助，不会登录。
-需要同步时，在本机使用自己的授权账号，按 [.env.example](.env.example) 配置本地
-`.env`，不要覆盖已有配置。未提供主站会话时可触发扫码登录。以下命令会联网并写文件：
+
+### 3. 同步历史私信
+
+以下命令会使用本机配置的授权账号联网并写入本地文件：
 
 ```bash
 .venv/bin/python private_history.py
