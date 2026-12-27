@@ -4,6 +4,7 @@ import os
 import pathlib
 import re
 import time
+from tempfile import NamedTemporaryFile
 
 from loguru import logger
 
@@ -19,27 +20,22 @@ from utils.im_wire import (
     build_im_envelope,
     nested,
     parse_chat_message,
-    parse_content,
     parse_im_response,
     parse_proto,
     pb_int,
     pb_msg,
     pb_str,
 )
+from utils.private_images import IMAGE_MESSAGE_TYPE, export_private_images, image_directory
 
 
-# 只清理历史分享卡片的展示资源，不递归删除正文或附件中的同名字段。
-_POST_PREVIEW_FIELDS = frozenset({
-    'content_thumb', 'cover_url', 'cover_url_v2', 'cover_width', 'cover_height',
-})
-_HISTORY_PREVIEW_FIELDS = {
-    8: _POST_PREVIEW_FIELDS,   # 视频
-    77: _POST_PREVIEW_FIELDS,  # 图文
-    168: _POST_PREVIEW_FIELDS,  # 文章
-    105: ('content_thumb', 'cover_url'),  # 评论
-    110: ('cover_url',),  # 其他作品卡片
-    21: ('room_owner_avatar', 'cover_url', 'bottom_card_icon'),  # 直播间
-}
+def recent_history_path(output_path, days):
+    """生成最近 N 天的独立文件名，保留会话短 ID 后缀。"""
+    path = pathlib.Path(output_path)
+    name, separator, short_id = path.stem.rpartition('__')
+    if separator and short_id:
+        return path.with_name(f'{name}__recent_{days}d__{short_id}{path.suffix}')
+    return path.with_name(f'{path.stem}__recent_{days}d{path.suffix}')
 
 
 def check_risk_response(resp):
@@ -103,7 +99,7 @@ class DouyinAPI:
     # 私信消息类型，供导入和实时监听共用。
     IM_TEXT = 7
     IM_BIG_EMOJI = 5
-    IM_STORY_PICTURE = 27
+    IM_STORY_PICTURE = IMAGE_MESSAGE_TYPE
     IM_STORY_VIDEO = 30
     IM_VOICE = 17
     IM_ENCRYPT_VOICE = 109
@@ -112,6 +108,45 @@ class DouyinAPI:
     IM_SHARE_WEB = 26
     IM_SHARE_USER = 25
     IM_FILE = 6
+    IM_SHARE_LIVE = 21
+    IM_SHARE_COMMENT = 105
+    IM_DYNAMIC_CARD = 110
+    IM_SHARE_ARTICLE = 168
+    IM_READ_RECEIPT = 50001
+
+    _HISTORY_TYPE_NAMES = {
+        IM_BIG_EMOJI: '大表情',
+        IM_FILE: '文件',
+        IM_TEXT: '文本',
+        IM_SHARE_AWEME: '视频分享',
+        IM_VOICE: '语音',
+        IM_SHARE_LIVE: '直播间分享',
+        IM_SHARE_USER: '用户主页分享',
+        IM_SHARE_WEB: '网页分享',
+        IM_STORY_PICTURE: '图片',
+        IM_STORY_VIDEO: '视频',
+        IM_SHARE_PHOTOS: '图文分享',
+        IM_SHARE_COMMENT: '评论分享',
+        IM_ENCRYPT_VOICE: '加密语音',
+        IM_DYNAMIC_CARD: '动态卡片',
+        IM_SHARE_ARTICLE: '文章分享',
+        IM_READ_RECEIPT: '已读通知',
+    }
+    _POST_TYPES = (IM_SHARE_AWEME, IM_SHARE_PHOTOS, IM_SHARE_ARTICLE)
+    _WORK_LINK_TYPES = (IM_SHARE_AWEME, IM_SHARE_PHOTOS, IM_SHARE_COMMENT, IM_DYNAMIC_CARD)
+    _HISTORY_PREVIEW_FIELDS = {
+        **dict.fromkeys(_POST_TYPES, ('content_thumb', 'cover_url', 'cover_url_v2', 'cover_width', 'cover_height')),
+        IM_SHARE_COMMENT: ('content_thumb', 'cover_url'),
+        IM_DYNAMIC_CARD: ('cover_url',),
+        IM_SHARE_LIVE: ('room_owner_avatar', 'cover_url', 'bottom_card_icon'),
+    }
+    _IMAGE_PREVIEW_URLS = ('large_url_list', 'medium_url_list', 'thumb_url_list')
+    _HISTORY_HEADER_FIELDS = (
+        'conversation_id', 'conversation_type', 'server_message_id',
+        'index_in_conversation', 'conversation_short_id',
+        'message_type', 'message_type_name', 'aweme_url', 'local_image_url',
+        'sender_uid', 'sender_sec_uid', 'sender_nickname', 'is_self', 'timestamp_ms',
+    )
 
     @staticmethod
     def get_user_all_work_info(auth, user_url: str, **kwargs) -> list:
@@ -991,7 +1026,6 @@ class DouyinAPI:
                 'peer_sec_uid': '',
                 'nickname': '',
                 'participants': [],
-                'last_messages': [],
             }
             # 私聊的字段 6 是嵌套的参与者列表，不能直接按 UTF-8 文本读取。
             # 每个参与者对象的字段 1 是数字 uid，字段 5 是 sec_uid。
@@ -1043,12 +1077,6 @@ class DouyinAPI:
                 name = conversation['name']
                 if not name or '\ufffd' in name or '\x08' in name:
                     conversation['name'] = f'私聊用户 {peer_sec_uid}' if peer_sec_uid else '私聊用户'
-            for raw_message in as_list(entry.get(2)):
-                if isinstance(raw_message, bytes):
-                    try:
-                        conversation['last_messages'].append(parse_chat_message(raw_message))
-                    except IMWireError:
-                        continue
             conversations.append(conversation)
 
         if resolve_names:
@@ -1123,26 +1151,46 @@ class DouyinAPI:
         return content.get('item_id') or (info.get('item_id') if isinstance(info, dict) else None)
 
     @staticmethod
-    def _history_message(message):
-        """新旧消息先统一导出格式再去重，不修改原始消息或实时回调。"""
+    def _is_template_or_empty_anchor(anchor):
+        """仅识别已见的模板入口，其他锚点可能携带作品相关信息。"""
+        if not isinstance(anchor, dict):
+            return False
+        return (
+            not anchor
+            or (anchor.get('type') == 1002 and anchor.get('title_tag') == '拍同款')
+            or (anchor.get('type') == 1003 and bool(anchor.get('template_id')))
+        )
+
+    @classmethod
+    def _history_message(cls, message):
+        """只清理历史副本，保留单页查询和实时事件的原始内容。"""
         message = message.copy()
-        if 'content_raw' in message:
-            raw = message.pop('content_raw')
-            if 'content' not in message:
-                message['content'] = parse_content(raw)
+        # 解析器始终提供 content。若旧记录只有原始正文，原样保留，避免丢失。
+        if 'content' in message:
+            message.pop('content_raw', None)
 
         content = message.get('content')
         kind = message.get('message_type')
         if not isinstance(content, dict) or not isinstance(kind, int):
             return message
-        # 110 也用于其他动态卡片，只有确认关联作品时才去掉封面。
-        if kind == 110:
-            item_id = DouyinAPI._dynamic_card_item_id(content)
+        if kind == cls.IM_STORY_PICTURE:
+            picture = content.copy()
+            picture.pop('inline_sign', None)
+            resource = picture.get('resource_url')
+            if isinstance(resource, dict):
+                picture['resource_url'] = {k: v for k, v in resource.items() if k not in cls._IMAGE_PREVIEW_URLS}
+            message['content'] = picture
+            return message
+        # 动态卡片也可能与作品无关，仅在识别出作品 ID 时去掉封面。
+        if kind == cls.IM_DYNAMIC_CARD:
+            item_id = cls._dynamic_card_item_id(content)
             if not re.fullmatch(r'[1-9][0-9]*', str(item_id).strip()):
                 return message
-        excluded = _HISTORY_PREVIEW_FIELDS.get(kind)
+        excluded = cls._HISTORY_PREVIEW_FIELDS.get(kind)
         if excluded:
             message['content'] = {k: v for k, v in content.items() if k not in excluded}
+            if kind in cls._POST_TYPES and cls._is_template_or_empty_anchor(content.get('anchor_info')):
+                del message['content']['anchor_info']
         return message
 
     @staticmethod
@@ -1157,39 +1205,52 @@ class DouyinAPI:
                 server_message_id,
                 index_in_conversation,
             )
-        # 本地补充的链接和发送者信息不参与去重。
-        local_fields = ('video_url', 'aweme_url', 'sender_nickname', 'is_self')
+        # 本地补充的类型名称、链接和发送者信息不参与去重。
+        local_fields = ('message_type_name', 'aweme_url', 'video_url', 'local_image_url', 'sender_nickname', 'is_self')
         original = {k: v for k, v in message.items() if k not in local_fields}
         return (
             'content',
             json.dumps(original, ensure_ascii=False, sort_keys=True, default=str),
         )
 
-    @staticmethod
-    def _add_private_aweme_url(message):
+    @classmethod
+    def _add_private_aweme_url(cls, message):
         """为视频、图文、评论和其他作品分享卡片补充作品页链接。"""
         content = message.get('content')
         message_type = message.get('message_type')
-        if not isinstance(content, dict) or message_type not in (8, 77, 105, 110):
+        if not isinstance(content, dict) or message_type not in cls._WORK_LINK_TYPES:
             return
 
         item_id = content.get('itemId')
-        if message_type == 110:
-            item_id = DouyinAPI._dynamic_card_item_id(content)
+        if message_type == cls.IM_DYNAMIC_CARD:
+            item_id = cls._dynamic_card_item_id(content)
         item_id = str(item_id).strip()
         if not re.fullmatch(r'[1-9][0-9]*', item_id):
             return
 
         # 评论卡片的 media_type 指向原作品；类型不明时使用通用详情页。
-        media_type = str(content.get('media_type')) if message_type == 105 else None
-        if message_type == 8 or media_type == '1':
+        media_type = str(content.get('media_type')) if message_type == cls.IM_SHARE_COMMENT else None
+        if message_type == cls.IM_SHARE_AWEME or media_type == '1':
             path = f'video/{item_id}'
-        elif message_type == 77 or media_type == '2':
+        elif message_type == cls.IM_SHARE_PHOTOS or media_type == '2':
             path = f'note/{item_id}'
         else:
             path = f'discover?modal_id={item_id}'
-        message['aweme_url'] = f'{DouyinAPI.douyin_url}/{path}'
-        message.pop('video_url', None)
+        message['aweme_url'] = f'{cls.douyin_url}/{path}'
+
+    @staticmethod
+    def _format_history_message(message):
+        """按固定顺序输出消息头，保留额外字段，将正文放在最后。"""
+        kind = message.get('message_type')
+        fields = message.copy()
+        fields['message_type_name'] = DouyinAPI._HISTORY_TYPE_NAMES.get(kind) if isinstance(kind, int) else None
+        if kind == DouyinAPI.IM_STORY_PICTURE:
+            fields.setdefault('local_image_url', None)
+        ordered = {key: fields.pop(key) for key in DouyinAPI._HISTORY_HEADER_FIELDS if key in fields}
+        if 'content' in fields:
+            fields['content'] = fields.pop('content')
+        ordered.update(fields)
+        return ordered
 
     @staticmethod
     def _private_message_sort_key(message):
@@ -1208,32 +1269,34 @@ class DouyinAPI:
 
     @staticmethod
     def _load_private_history(output_path):
-        """读取已有的私信历史文件；文件不存在或格式错误时返回空列表。"""
+        """只有文件不存在时才从空历史开始，读取失败时禁止覆盖。"""
         try:
-            with open(output_path, 'r', encoding='utf-8') as file:
+            with open(output_path, encoding='utf-8') as file:
                 messages = json.load(file)
-        except (FileNotFoundError, OSError, TypeError, ValueError, json.JSONDecodeError):
+        except FileNotFoundError:
             return []
-        return [message for message in messages if isinstance(message, dict)] if isinstance(messages, list) else []
+        except (OSError, ValueError) as exc:
+            raise ValueError(f'无法读取累计历史，已停止导出，请检查文件 {output_path}') from exc
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+            raise ValueError(f'累计历史必须是消息对象数组，已停止导出，请检查文件 {output_path}')
+        return messages
 
     @staticmethod
     def _write_private_history(output_path, messages):
-        """将私信历史消息写入 JSON 文件。"""
-        output = os.path.abspath(output_path)
-        os.makedirs(os.path.dirname(output), exist_ok=True)
-        with open(output, 'w', encoding='utf-8') as file:
-            json.dump(messages, file, ensure_ascii=False, indent=2)
-
-    @staticmethod
-    def _private_recent_output_path(output_path, days):
-        """生成最近天数筛选结果的默认路径。"""
-        output = pathlib.Path(output_path)
-        name, separator, short_id = output.stem.rpartition('__')
-        if separator and short_id:
-            filename = f'{name}__recent_{days}d__{short_id}{output.suffix}'
-        else:
-            filename = f'{output.stem}__recent_{days}d{output.suffix}'
-        return str(output.with_name(filename))
+        """在目标目录写完临时文件后原子替换，失败时保留原文件。"""
+        path = pathlib.Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as file:
+                temporary = pathlib.Path(file.name)
+                json.dump(messages, file, ensure_ascii=False, indent=2)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     @staticmethod
     def export_private_history(
@@ -1246,6 +1309,9 @@ class DouyinAPI:
         count: int = 50,
         days: int | None = None,
         recent_output_path: str | None = None,
+        *,
+        download_images: bool = False,
+        image_counts: dict | None = None,
         **kwargs,
     ) -> list[dict]:
         """增量导出指定会话历史消息，可将最近天数另存为独立文件，只读。"""
@@ -1257,19 +1323,13 @@ class DouyinAPI:
         else:
             cutoff_ms = None
 
-        max_pages = max(1, int(max_pages))
-        count = max(1, min(int(count), 50))
-        output = os.path.abspath(output_path)
+        output = pathlib.Path(output_path).absolute()
         history = [DouyinAPI._history_message(m) for m in DouyinAPI._load_private_history(output)]
-        known_keys = {
-            DouyinAPI._private_message_key(conversation_id, message)
-            for message in history
-            if isinstance(message, dict)
-        }
-        new_messages = []
+        had_history = bool(history)
+        known_keys = {DouyinAPI._private_message_key(conversation_id, m) for m in history}
         cursor = 0
 
-        for _ in range(max_pages):
+        for _ in range(max(1, int(max_pages))):
             page, next_cursor = DouyinAPI.get_private_history(
                 auth,
                 conversation_id,
@@ -1279,7 +1339,7 @@ class DouyinAPI:
                 count=count,
                 **kwargs,
             )
-            page_new = []
+            before = len(history)
             for message in page:
                 if not isinstance(message, dict):
                     continue
@@ -1287,27 +1347,23 @@ class DouyinAPI:
                 message_key = DouyinAPI._private_message_key(conversation_id, message)
                 if message_key not in known_keys:
                     known_keys.add(message_key)
-                    page_new.append(message)
-            new_messages.extend(page_new)
+                    history.append(message)
 
-            # 已有历史文件时，最新页没有新消息，说明本地已经追上远端，
-            # 无需继续请求更早的页面。
-            if history and not page_new:
+            # 仅增量同步时遇到整页重复才提前停止，首次导出仍继续向前翻页。
+            if had_history and len(history) == before:
                 break
             if not page or not next_cursor or next_cursor == cursor:
                 break
             cursor = next_cursor
 
-        history.extend(new_messages)
-        # 合并后统一处理，已有历史无需重新拉取。
         names = {}
         if kwargs.get('resolve_names', True):
             names = DouyinAPI._resolve_private_names(
-                auth, (m.get('sender_sec_uid') for m in history),
+                auth, (m.get('sender_sec_uid') for m in history if not m.get('sender_nickname')),
                 name_cache_path=kwargs.get('name_cache_path'), timeout=kwargs.get('timeout', 30),
             )
         own_uid = DouyinAPI._private_own_uid(auth) if history else None
-        for message in history:
+        for i, message in enumerate(history):
             if not message.get('sender_nickname'):
                 message['sender_nickname'] = names.get(message.get('sender_sec_uid'))
             sender_uid = str(message.get('sender_uid') or '')
@@ -1316,21 +1372,24 @@ class DouyinAPI:
             else:
                 message.setdefault('is_self', None)
             DouyinAPI._add_private_aweme_url(message)
+            history[i] = DouyinAPI._format_history_message(message)
         history.sort(key=DouyinAPI._private_message_sort_key)
+
+        # 筛选一次，共用消息对象，下载成功后的链接同时写入累计文件和时间切片。
+        selected = history
+        if cutoff_ms is not None:
+            selected = [
+                m for m in history
+                if isinstance(m.get('timestamp_ms'), (int, float)) and m['timestamp_ms'] >= cutoff_ms
+            ]
+        if download_images:
+            export_private_images(selected, image_directory(output), counts=image_counts)
+
         DouyinAPI._write_private_history(output, history)
-
-        if cutoff_ms is None:
-            return history
-
-        recent_messages = [
-            message for message in history
-            if isinstance(message.get('timestamp_ms'), (int, float))
-            and message['timestamp_ms'] >= cutoff_ms
-        ]
-        if recent_output_path is None:
-            recent_output_path = DouyinAPI._private_recent_output_path(output, days)
-        DouyinAPI._write_private_history(recent_output_path, recent_messages)
-        return recent_messages
+        if cutoff_ms is not None:
+            recent = recent_output_path or recent_history_path(output, days)
+            DouyinAPI._write_private_history(recent, selected)
+        return selected
 
     @staticmethod
     def get_device_id(auth, **kwargs) -> str:

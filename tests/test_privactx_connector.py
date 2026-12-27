@@ -87,3 +87,32 @@ def test_push_callbacks_without_live_module(kind, content, capsys):
     listener.on_event = None
     listener.on_message(None, make_push(7, '{"text":"private-example"}'))
     assert 'private-example' not in capsys.readouterr().out
+
+
+def test_conversation_list_skips_recent_messages():
+    auth = SimpleNamespace(cookie={}, get_uid=lambda: 1)
+    core = pb_str(1, 'chat') + pb_int(2, 123) + pb_int(3, 2) + pb_str(5, 'group')
+    entry = pb_msg(1, core) + pb_msg(2, pb_int(6, 7) + pb_str(8, 'example'))
+    with patch('dy_apis.douyin_api.requests.post') as post, \
+            patch('dy_apis.douyin_api.parse_chat_message') as parse:
+        post.return_value.status_code = 200
+        post.return_value.content = pb_msg(6, pb_msg(2043, pb_msg(1, entry)))
+        chat, = DouyinAPI.list_private_conversations(auth)
+    parse.assert_not_called()
+    assert chat['name'] == 'group'
+    assert 'last_messages' not in chat
+
+
+@pytest.mark.parametrize('requested,expected', [(0, 1), (20, 20), (99, 50)])
+def test_single_history_page_limits_count_and_keeps_raw_content(requested, expected):
+    auth = SimpleNamespace(cookie={})
+    raw = '{"inline_sign":"sign","inline_pic":"image"}'
+    entry = pb_int(6, 27) + pb_str(8, raw)
+    with patch('dy_apis.douyin_api.requests.post') as post:
+        post.return_value.status_code = 200
+        post.return_value.content = pb_msg(6, pb_msg(301, pb_msg(1, entry)))
+        messages, _ = DouyinAPI.get_private_history(auth, 'chat', 123, count=requested)
+    request = parse_proto(post.call_args.kwargs['data'])
+    assert as_int(nested(nested(request, 8), 301), 6) == expected
+    assert messages[0]['content_raw'] == raw
+    assert messages[0]['content']['inline_sign'] == 'sign'
