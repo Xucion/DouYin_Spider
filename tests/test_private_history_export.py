@@ -87,6 +87,66 @@ def test_history_omits_raw_content_on_export_and_reexport(tmp_path):
     assert all('content_raw' in m for m in page)
 
 
+def test_history_strips_only_card_previews_without_changing_source():
+    image = {'url_list': ['preview'], 'width': 100}
+    post_preview = {
+        'content_thumb': image, 'cover_url': image, 'cover_url_v2': image,
+        'cover_width': 100, 'cover_height': 200,
+    }
+    post = {'content_name': '作者', 'content_title': '标题', 'itemId': '123', 'uid': '42'}
+    comment = {'comment': '正文', 'comment_url': image, 'itemId': '123'}
+    live = {'room_id': '42', 'room_owner_name': '主播', 'room_description': '简介'}
+    for kind, keep, drop in [
+        (8, post, post_preview),
+        (77, {**post, 'image_count': 3}, post_preview),
+        (168, {**post, 'article_info': {'business_id': '42'}}, post_preview),
+        (105, comment, {'content_thumb': image, 'cover_url': image}),
+        (110, {'item_id': '123'}, {'cover_url': image}),
+        (110, {'aweme_info': {'item_id': 123}}, {'cover_url': image}),
+        (21, live, {'cover_url': image, 'room_owner_avatar': image, 'bottom_card_icon': image}),
+    ]:
+        keep = {**keep, 'future_field': {'cover_url': image}}
+        source = {'message_type': kind, 'content': {**keep, **drop}}
+        result = DouyinAPI._history_message(source)
+        assert result['content'] == keep
+        assert source['content'] == {**keep, **drop}
+        assert DouyinAPI._history_message(result) == result
+
+
+def test_history_preserves_attachments_unrecognized_cards_and_non_object_content():
+    media = {'cover_url': 'image', 'cover_width': 10, 'content_thumb': 'thumb',
+             'resource_url': 'original', 'poster': 'poster', 'video': 'clip'}
+    for kind in (1, 5, 7, 17, 27, 30, 91, 110, 502, 40001, 99999):
+        message = {'message_type': kind, 'content': media.copy()}
+        assert DouyinAPI._history_message(message)['content'] == media
+    for content in (None, 'plain text', ['item']):
+        assert DouyinAPI._history_message({'message_type': 8, 'content': content})['content'] == content
+
+
+def test_card_preview_cleanup_before_dedup_for_history_and_recent_files(tmp_path):
+    now = int(time.time() * 1000)
+    output = tmp_path / 'history.json'
+    recent = tmp_path / 'recent.json'
+    card = {'message_type': 77, 'timestamp_ms': now - 1000}
+    body = {'itemId': '123', 'content_name': '作者'}
+    old = {**card, 'content_raw': json.dumps({**body, 'cover_url': 'old'})}
+    output.write_text(json.dumps([old]), encoding='utf-8')
+    page = [
+        {'message_type': 8, 'timestamp_ms': now, 'content': {'itemId': '456', 'content_thumb': 'avatar'}},
+        {**card, 'content': {**body, 'cover_url': 'new'}},
+    ]
+    with patch.object(DouyinAPI, 'get_private_history', return_value=(page, 0)):
+        for _ in range(2):
+            messages = DouyinAPI.export_private_history(
+                None, 'conversation', 1, str(output), days=1, recent_output_path=str(recent),
+            )
+            assert [m['content'] for m in messages] == [body, {'itemId': '456'}]
+            assert messages[0]['aweme_url'].endswith('/note/123')
+            assert messages[1]['aweme_url'].endswith('/video/456')
+            for path in (output, recent):
+                assert json.loads(path.read_text(encoding='utf-8')) == messages
+
+
 def test_history_resolves_senders_once_and_backfills_cached_and_old_messages(tmp_path):
     auth = Mock()
     auth.get_uid.return_value = 42

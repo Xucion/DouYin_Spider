@@ -28,6 +28,20 @@ from utils.im_wire import (
 )
 
 
+# 只清理历史分享卡片的展示资源，不递归删除正文或附件中的同名字段。
+_POST_PREVIEW_FIELDS = frozenset({
+    'content_thumb', 'cover_url', 'cover_url_v2', 'cover_width', 'cover_height',
+})
+_HISTORY_PREVIEW_FIELDS = {
+    8: _POST_PREVIEW_FIELDS,   # 视频
+    77: _POST_PREVIEW_FIELDS,  # 图文
+    168: _POST_PREVIEW_FIELDS,  # 文章
+    105: ('content_thumb', 'cover_url'),  # 评论
+    110: ('cover_url',),  # 其他作品卡片
+    21: ('room_owner_avatar', 'cover_url', 'bottom_card_icon'),  # 直播间
+}
+
+
 def check_risk_response(resp):
     """抖音风控拒绝时返回 HTTP 200 + 空 body 或 HTML 挑战页，原因只在响应头里，
     这里翻译成可读异常。直接 `resp.json()` 只会得到毫无信息量的 JSONDecodeError。
@@ -1103,14 +1117,32 @@ class DouyinAPI:
         return messages, as_int(body, 2)
 
     @staticmethod
+    def _dynamic_card_item_id(content):
+        """动态卡片的作品 ID 可能位于 aweme_info 内。"""
+        info = content.get('aweme_info')
+        return content.get('item_id') or (info.get('item_id') if isinstance(info, dict) else None)
+
+    @staticmethod
     def _history_message(message):
-        """导出和去重使用同一结构；兼容仅有原始正文的旧记录。"""
+        """新旧消息先统一导出格式再去重，不修改原始消息或实时回调。"""
         message = message.copy()
-        if 'content_raw' not in message:
+        if 'content_raw' in message:
+            raw = message.pop('content_raw')
+            if 'content' not in message:
+                message['content'] = parse_content(raw)
+
+        content = message.get('content')
+        kind = message.get('message_type')
+        if not isinstance(content, dict) or not isinstance(kind, int):
             return message
-        raw = message.pop('content_raw')
-        if 'content' not in message:
-            message['content'] = parse_content(raw)
+        # 110 也用于其他动态卡片，只有确认关联作品时才去掉封面。
+        if kind == 110:
+            item_id = DouyinAPI._dynamic_card_item_id(content)
+            if not re.fullmatch(r'[1-9][0-9]*', str(item_id).strip()):
+                return message
+        excluded = _HISTORY_PREVIEW_FIELDS.get(kind)
+        if excluded:
+            message['content'] = {k: v for k, v in content.items() if k not in excluded}
         return message
 
     @staticmethod
@@ -1143,10 +1175,7 @@ class DouyinAPI:
 
         item_id = content.get('itemId')
         if message_type == 110:
-            item_id = content.get('item_id')
-            aweme_info = content.get('aweme_info')
-            if not item_id and isinstance(aweme_info, dict):
-                item_id = aweme_info.get('item_id')
+            item_id = DouyinAPI._dynamic_card_item_id(content)
         item_id = str(item_id).strip()
         if not re.fullmatch(r'[1-9][0-9]*', item_id):
             return
