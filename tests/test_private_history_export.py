@@ -63,6 +63,28 @@ def test_recent_days_export_updates_full_file_and_writes_separate_file(tmp_path)
     assert json.loads(recent.read_text(encoding='utf-8')) == messages
 
 
+def test_history_omits_raw_content_on_export_and_reexport(tmp_path):
+    now = int(time.time() * 1000)
+    output = tmp_path / '会话__123.json'
+    recent = recent_output_path(output, 1)
+    old = {'timestamp_ms': now - 1000, 'content_raw': '{"text":"你好"}'}
+    output.write_text(json.dumps([old]), encoding='utf-8')
+    page = [
+        {'timestamp_ms': now, 'content': None, 'content_raw': ''},
+        {**old, 'content': {'text': '你好'}},
+    ]
+    expected = [
+        {'timestamp_ms': now - 1000, 'content': {'text': '你好'}},
+        {'timestamp_ms': now, 'content': None},
+    ]
+    with patch.object(DouyinAPI, 'get_private_history', return_value=(page, 0)):
+        for _ in range(2):
+            assert DouyinAPI.export_private_history(None, 'conversation', 123, str(output), days=1) == expected
+            for path in (output, recent):
+                assert json.loads(path.read_text(encoding='utf-8')) == expected
+    assert all('content_raw' in m for m in page)
+
+
 def test_conversation_output_path_ignores_recent_days_file(tmp_path):
     recent = tmp_path / '会话__recent_3d__123.json'
     recent.write_text('[]', encoding='utf-8')

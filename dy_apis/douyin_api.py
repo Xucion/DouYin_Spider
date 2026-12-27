@@ -19,6 +19,7 @@ from utils.im_wire import (
     build_im_envelope,
     nested,
     parse_chat_message,
+    parse_content,
     parse_im_response,
     parse_proto,
     pb_int,
@@ -1088,6 +1089,17 @@ class DouyinAPI:
         return messages, as_int(body, 2)
 
     @staticmethod
+    def _history_message(message):
+        """导出和去重使用同一结构；兼容仅有原始正文的旧记录。"""
+        if 'content_raw' not in message:
+            return message
+        message = message.copy()
+        raw = message.pop('content_raw')
+        if 'content' not in message:
+            message['content'] = parse_content(raw)
+        return message
+
+    @staticmethod
     def _private_message_key(conversation_id, message):
         """生成私信消息的稳定去重键。"""
         server_message_id = message.get('server_message_id')
@@ -1204,7 +1216,7 @@ class DouyinAPI:
         max_pages = max(1, int(max_pages))
         count = max(1, min(int(count), 50))
         output = os.path.abspath(output_path)
-        history = DouyinAPI._load_private_history(output)
+        history = [DouyinAPI._history_message(m) for m in DouyinAPI._load_private_history(output)]
         known_keys = {
             DouyinAPI._private_message_key(conversation_id, message)
             for message in history
@@ -1227,6 +1239,7 @@ class DouyinAPI:
             for message in page:
                 if not isinstance(message, dict):
                     continue
+                message = DouyinAPI._history_message(message)
                 message_key = DouyinAPI._private_message_key(conversation_id, message)
                 if message_key not in known_keys:
                     known_keys.add(message_key)
