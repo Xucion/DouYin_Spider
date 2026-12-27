@@ -842,7 +842,7 @@ class DouyinAPI:
         return {
             str(sec_uid): str(nickname).strip()
             for sec_uid, nickname in payload.items()
-            if str(sec_uid).strip() and str(nickname).strip()
+            if sec_uid.strip() and isinstance(nickname, str) and nickname.strip()
         }
 
     @staticmethod
@@ -899,6 +899,39 @@ class DouyinAPI:
         return result
 
     @staticmethod
+    def _resolve_private_names(auth, sec_uids, *, name_cache_path=None, timeout=30):
+        """私聊列表和历史导出共享昵称缓存；按批补齐缺失的用户。"""
+        unique = dict.fromkeys(uid for uid in sec_uids if uid)
+        if not unique:
+            return {}
+        names = DouyinAPI._load_private_name_cache(name_cache_path)
+        missing = [uid for uid in unique if uid not in names]
+        updated = False
+        for start in range(0, len(missing), 50):
+            batch = missing[start:start + 50]
+            try:
+                profiles = DouyinAPI.get_im_user_info(auth, batch, timeout=timeout)
+            except Exception as exc:
+                logger.debug('批量获取私信昵称失败：{}', type(exc).__name__)
+                continue
+            for uid in batch:
+                nickname = str(profiles.get(uid, {}).get('nickname') or '').strip()
+                if nickname:
+                    names[uid] = nickname
+                    updated = True
+        if updated:
+            DouyinAPI._save_private_name_cache(names, name_cache_path)
+        return names
+
+    @staticmethod
+    def _private_own_uid(auth):
+        try:
+            uid = int(auth.get_uid() or 0)
+        except Exception:
+            return None
+        return uid if uid > 0 else None
+
+    @staticmethod
     def list_private_conversations(auth, **kwargs) -> list[dict]:
         """获取当前账号的私信会话列表，只读，不标记已读。"""
         url = "https://imapi.douyin.com/v1/message/get_message_by_init"
@@ -923,10 +956,7 @@ class DouyinAPI:
 
         conversations = []
         resolve_names = kwargs.get('resolve_names', True)
-        try:
-            own_uid = int(auth.get_uid() or 0)
-        except Exception:
-            own_uid = 0
+        own_uid = DouyinAPI._private_own_uid(auth)
         for raw_entry in as_list(body.get(1)):
             if not isinstance(raw_entry, bytes):
                 continue
@@ -1008,31 +1038,15 @@ class DouyinAPI:
             conversations.append(conversation)
 
         if resolve_names:
-            cache_path = kwargs.get('name_cache_path')
-            name_cache = DouyinAPI._load_private_name_cache(cache_path)
             peer_sec_uids = [
                 conversation['peer_sec_uid']
                 for conversation in conversations
                 if conversation.get('conversation_type') == 1 and conversation.get('peer_sec_uid')
             ]
-            missing_sec_uids = [
-                sec_uid for sec_uid in dict.fromkeys(peer_sec_uids)
-                if sec_uid not in name_cache
-            ]
-            if missing_sec_uids:
-                try:
-                    user_profiles = DouyinAPI.get_im_user_info(
-                        auth,
-                        missing_sec_uids,
-                        timeout=kwargs.get('timeout', 30),
-                    )
-                    for sec_uid, user in user_profiles.items():
-                        nickname = str(user.get('nickname') or '').strip()
-                        if nickname:
-                            name_cache[sec_uid] = nickname
-                    DouyinAPI._save_private_name_cache(name_cache, cache_path)
-                except Exception as exc:
-                    logger.debug('批量获取私聊用户昵称失败：{}', exc)
+            name_cache = DouyinAPI._resolve_private_names(
+                auth, peer_sec_uids, name_cache_path=kwargs.get('name_cache_path'),
+                timeout=kwargs.get('timeout', 30),
+            )
             for conversation in conversations:
                 peer_sec_uid = conversation.get('peer_sec_uid', '')
                 nickname = name_cache.get(peer_sec_uid, '')
@@ -1091,9 +1105,9 @@ class DouyinAPI:
     @staticmethod
     def _history_message(message):
         """导出和去重使用同一结构；兼容仅有原始正文的旧记录。"""
+        message = message.copy()
         if 'content_raw' not in message:
             return message
-        message = message.copy()
         raw = message.pop('content_raw')
         if 'content' not in message:
             message['content'] = parse_content(raw)
@@ -1111,8 +1125,9 @@ class DouyinAPI:
                 server_message_id,
                 index_in_conversation,
             )
-        # 本地生成的作品链接不参与去重，避免与远端原消息不匹配。
-        original = {k: v for k, v in message.items() if k not in ('video_url', 'aweme_url')}
+        # 本地补充的链接和发送者信息不参与去重。
+        local_fields = ('video_url', 'aweme_url', 'sender_nickname', 'is_self')
+        original = {k: v for k, v in message.items() if k not in local_fields}
         return (
             'content',
             json.dumps(original, ensure_ascii=False, sort_keys=True, default=str),
@@ -1256,7 +1271,21 @@ class DouyinAPI:
 
         history.extend(new_messages)
         # 合并后统一处理，已有历史无需重新拉取。
+        names = {}
+        if kwargs.get('resolve_names', True):
+            names = DouyinAPI._resolve_private_names(
+                auth, (m.get('sender_sec_uid') for m in history),
+                name_cache_path=kwargs.get('name_cache_path'), timeout=kwargs.get('timeout', 30),
+            )
+        own_uid = DouyinAPI._private_own_uid(auth) if history else None
         for message in history:
+            if not message.get('sender_nickname'):
+                message['sender_nickname'] = names.get(message.get('sender_sec_uid'))
+            sender_uid = str(message.get('sender_uid') or '')
+            if own_uid and sender_uid.isdecimal() and int(sender_uid) > 0:
+                message['is_self'] = int(sender_uid) == own_uid
+            else:
+                message.setdefault('is_self', None)
             DouyinAPI._add_private_aweme_url(message)
         history.sort(key=DouyinAPI._private_message_sort_key)
         DouyinAPI._write_private_history(output, history)

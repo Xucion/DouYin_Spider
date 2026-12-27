@@ -1,6 +1,6 @@
 import json
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from dy_apis.douyin_api import DouyinAPI
 from private_history import conversation_output_path, recent_output_path
@@ -59,7 +59,9 @@ def test_recent_days_export_updates_full_file_and_writes_separate_file(tmp_path)
 
     assert output.exists()
     assert recent.exists()
-    assert json.loads(output.read_text(encoding='utf-8')) == page[::-1]
+    assert json.loads(output.read_text(encoding='utf-8')) == [
+        {**m, 'sender_nickname': None, 'is_self': None} for m in page[::-1]
+    ]
     assert json.loads(recent.read_text(encoding='utf-8')) == messages
 
 
@@ -74,8 +76,8 @@ def test_history_omits_raw_content_on_export_and_reexport(tmp_path):
         {**old, 'content': {'text': '你好'}},
     ]
     expected = [
-        {'timestamp_ms': now - 1000, 'content': {'text': '你好'}},
-        {'timestamp_ms': now, 'content': None},
+        {'timestamp_ms': now - 1000, 'content': {'text': '你好'}, 'sender_nickname': None, 'is_self': None},
+        {'timestamp_ms': now, 'content': None, 'sender_nickname': None, 'is_self': None},
     ]
     with patch.object(DouyinAPI, 'get_private_history', return_value=(page, 0)):
         for _ in range(2):
@@ -83,6 +85,54 @@ def test_history_omits_raw_content_on_export_and_reexport(tmp_path):
             for path in (output, recent):
                 assert json.loads(path.read_text(encoding='utf-8')) == expected
     assert all('content_raw' in m for m in page)
+
+
+def test_history_resolves_senders_once_and_backfills_cached_and_old_messages(tmp_path):
+    auth = Mock()
+    auth.get_uid.return_value = 42
+    output = tmp_path / 'group.json'
+    recent = tmp_path / 'recent.json'
+    cache = tmp_path / 'names.json'
+    cache.write_text(json.dumps({'a': '甲'}), encoding='utf-8')
+    now = int(time.time() * 1000)
+    old = {'sender_uid': 1, 'sender_sec_uid': 'a', 'timestamp_ms': now - 1000}
+    output.write_text(json.dumps([old]), encoding='utf-8')
+    page = [
+        {'sender_uid': '42', 'sender_sec_uid': 'b', 'timestamp_ms': now},
+        {'sender_uid': 42, 'sender_sec_uid': 'b', 'timestamp_ms': now - 100},
+        {'sender_uid': 3, 'sender_sec_uid': 'c', 'timestamp_ms': now - 200},
+        old,
+    ]
+    profiles = {'b': {'nickname': ' 乙 '}, 'c': {'nickname': '丙'}}
+    with patch.object(DouyinAPI, 'get_private_history', return_value=(page, 0)), \
+            patch.object(DouyinAPI, 'get_im_user_info', return_value=profiles) as lookup:
+        for _ in range(2):
+            messages = DouyinAPI.export_private_history(
+                auth, 'group', 1, str(output), conversation_type=2, days=1,
+                recent_output_path=str(recent), name_cache_path=cache,
+            )
+            assert [(m['sender_nickname'], m['is_self']) for m in messages] == [
+                ('甲', False), ('丙', False), ('乙', True), ('乙', True),
+            ]
+            for path in (output, recent):
+                assert json.loads(path.read_text(encoding='utf-8')) == messages
+        lookup.assert_called_once_with(auth, ['b', 'c'], timeout=30)
+    assert json.loads(cache.read_text(encoding='utf-8')) == {'a': '甲', 'b': '乙', 'c': '丙'}
+
+
+def test_sender_lookup_failure_preserves_export_and_retries_on_overlap(tmp_path):
+    auth = Mock()
+    auth.get_uid.side_effect = [RuntimeError(), 7]
+    output = tmp_path / 'history.json'
+    cache = tmp_path / 'names.json'
+    page = [{'sender_uid': 7, 'sender_sec_uid': 'a', 'content': {'text': '消息'}}]
+    with patch.object(DouyinAPI, 'get_private_history', return_value=(page, 0)), \
+            patch.object(DouyinAPI, 'get_im_user_info', side_effect=[TimeoutError(), {'a': {'nickname': '甲'}}]):
+        first = DouyinAPI.export_private_history(auth, 'chat', 1, str(output), name_cache_path=cache)
+        assert first == [{**page[0], 'sender_nickname': None, 'is_self': None}]
+        assert not cache.exists()
+        second = DouyinAPI.export_private_history(auth, 'chat', 1, str(output), name_cache_path=cache)
+        assert second == [{**page[0], 'sender_nickname': '甲', 'is_self': True}]
 
 
 def test_conversation_output_path_ignores_recent_days_file(tmp_path):
@@ -111,8 +161,8 @@ def test_aweme_links_backfill_history_and_survive_incremental_export(tmp_path):
             None, 'conversation', 1, str(output), days=1, recent_output_path=str(recent),
         )
         assert messages == [
-            {**old, 'aweme_url': 'https://www.douyin.com/video/123'},
-            {**new, 'aweme_url': 'https://www.douyin.com/note/456'},
+            {**old, 'aweme_url': 'https://www.douyin.com/video/123', 'sender_nickname': None, 'is_self': None},
+            {**new, 'aweme_url': 'https://www.douyin.com/note/456', 'sender_nickname': None, 'is_self': None},
         ]
         assert json.loads(recent.read_text(encoding='utf-8')) == messages
         assert DouyinAPI.export_private_history(None, 'conversation', 1, str(output)) == messages
