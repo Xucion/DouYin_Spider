@@ -27,6 +27,7 @@ from utils.im_wire import (
     pb_str,
 )
 from utils.private_images import IMAGE_MESSAGE_TYPE, export_private_images, image_directory
+from utils.private_videos import VIDEO_MESSAGE_TYPE, export_private_videos, video_directory
 
 
 def recent_history_path(output_path, days):
@@ -100,7 +101,7 @@ class DouyinAPI:
     IM_TEXT = 7
     IM_BIG_EMOJI = 5
     IM_STORY_PICTURE = IMAGE_MESSAGE_TYPE
-    IM_STORY_VIDEO = 30
+    IM_STORY_VIDEO = VIDEO_MESSAGE_TYPE
     IM_VOICE = 17
     IM_ENCRYPT_VOICE = 109
     IM_SHARE_AWEME = 8
@@ -144,7 +145,7 @@ class DouyinAPI:
     _HISTORY_HEADER_FIELDS = (
         'conversation_id', 'conversation_type', 'server_message_id',
         'index_in_conversation', 'conversation_short_id',
-        'message_type', 'message_type_name', 'aweme_url', 'local_image_url',
+        'message_type', 'message_type_name', 'aweme_url', 'local_image_url', 'local_video_url',
         'sender_uid', 'sender_sec_uid', 'sender_nickname', 'is_self', 'timestamp_ms',
     )
 
@@ -1206,7 +1207,10 @@ class DouyinAPI:
                 index_in_conversation,
             )
         # 本地补充的类型名称、链接和发送者信息不参与去重。
-        local_fields = ('message_type_name', 'aweme_url', 'video_url', 'local_image_url', 'sender_nickname', 'is_self')
+        local_fields = (
+            'message_type_name', 'aweme_url', 'video_url',
+            'local_image_url', 'local_video_url', 'sender_nickname', 'is_self',
+        )
         original = {k: v for k, v in message.items() if k not in local_fields}
         return (
             'content',
@@ -1246,6 +1250,8 @@ class DouyinAPI:
         fields['message_type_name'] = DouyinAPI._HISTORY_TYPE_NAMES.get(kind) if isinstance(kind, int) else None
         if kind == DouyinAPI.IM_STORY_PICTURE:
             fields.setdefault('local_image_url', None)
+        if kind == DouyinAPI.IM_STORY_VIDEO:
+            fields.setdefault('local_video_url', None)
         ordered = {key: fields.pop(key) for key in DouyinAPI._HISTORY_HEADER_FIELDS if key in fields}
         if 'content' in fields:
             fields['content'] = fields.pop('content')
@@ -1312,6 +1318,7 @@ class DouyinAPI:
         *,
         download_images: bool = False,
         image_counts: dict | None = None,
+        video_counts: dict | None = None,
         **kwargs,
     ) -> list[dict]:
         """增量导出指定会话历史消息，可将最近天数另存为独立文件，只读。"""
@@ -1384,6 +1391,7 @@ class DouyinAPI:
             ]
         if download_images:
             export_private_images(selected, image_directory(output), counts=image_counts)
+            export_private_videos(selected, auth, video_directory(output), counts=video_counts)
 
         DouyinAPI._write_private_history(output, history)
         if cutoff_ms is not None:

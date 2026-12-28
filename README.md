@@ -45,13 +45,14 @@ python3.11 -m venv .venv
 
 程序会列出私信会话，选择会话后导出 JSON。默认使用增量同步；指定 `--days N` 时，从累计历史中筛选最近 N 天并另存文件。
 
-### 4. 下载私信原图
+### 4. 下载私信图片和视频原文件
 
 ```bash
 .venv/bin/python private_history.py --images
 ```
 
-仅处理直接发送的图片，不下载分享作品。图片会保存到历史文件旁的 `__images/` 目录。
+仅处理直接发送的图片和视频，不下载分享作品。图片会保存到历史文件旁的 `__images/` 目录，视频会保存到 `__videos/` 目录。
+图片使用消息中的原图地址和密钥下载解密。视频使用 `content.video.tkey` 请求抖音播放资料接口，再下载签名的原视频地址，写入 `local_video_url`。`inline_pic` 和 `poster` 只作为预览信息，不会被当作视频。
 
 ## 当前边界
 
@@ -63,7 +64,7 @@ python3.11 -m venv .venv
 ## 离线检查
 
 ```bash
-.venv/bin/python -m pytest -q tests/test_private_history_export.py tests/test_privactx_connector.py tests/test_private_images.py
+.venv/bin/python -m pytest -q tests/test_private_history_export.py tests/test_privactx_connector.py tests/test_private_images.py tests/test_private_videos.py
 ```
 
 测试使用模拟响应和临时文件，不代表真实账号或线上接口一定可用。

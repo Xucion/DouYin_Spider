@@ -10,6 +10,7 @@ from collections import Counter
 from dy_apis.douyin_api import DouyinAPI, recent_history_path as recent_output_path
 from utils.common_util import load_env
 from utils.private_images import image_directory
+from utils.private_videos import video_directory
 
 
 def build_parser():
@@ -19,8 +20,8 @@ def build_parser():
     parser.add_argument('--conversation-type', type=int, default=1, help='会话类型，默认 1')
     parser.add_argument('--max-pages', type=int, default=20, help='最多翻页数，默认 20')
     parser.add_argument('--count', type=int, default=50, help='每页消息数，最多 50')
-    parser.add_argument('--days', type=int, help='另存最近 N 天的消息，使用 --images 时仅下载该时段的原图')
-    parser.add_argument('--images', action='store_true', help='同步时下载并解密私信原图，默认不下载')
+    parser.add_argument('--days', type=int, help='另存最近 N 天的消息，使用 --images 时仅下载该时段的媒体')
+    parser.add_argument('--images', action='store_true', help='同步时下载并解密私信图片和视频原文件，默认不下载')
     parser.add_argument(
         '--output',
         help='显式指定 JSON 输出路径；不指定时按会话名称分别保存',
@@ -125,6 +126,7 @@ def main():
 
     recent_path = recent_output_path(output_path, days) if days else None
     counts = Counter() if args.images else None
+    video_counts = Counter() if args.images else None
     try:
         messages = DouyinAPI.export_private_history(
             auth,
@@ -138,6 +140,7 @@ def main():
             recent_output_path=str(recent_path) if recent_path else None,
             download_images=args.images,
             image_counts=counts,
+            video_counts=video_counts,
         )
     except (ValueError, OSError) as exc:
         raise SystemExit(f'私信导出失败：{exc}') from exc
@@ -147,9 +150,11 @@ def main():
     else:
         print(f'已更新 {len(messages)} 条消息：{os.path.abspath(output_path)}')
     if args.images:
-        print(f"原图新增 {counts['saved']}，已有 {counts['existing']}，失败 {counts['failed']}，"
+        print(f"图片新增 {counts['saved']}，已有 {counts['existing']}，失败 {counts['failed']}，"
               f"目录 {image_directory(output_path).resolve()}")
-        if counts['failed']:
+        print(f"视频新增 {video_counts['saved']}，已有 {video_counts['existing']}，失败 {video_counts['failed']}，"
+              f"目录 {video_directory(output_path).resolve()}")
+        if counts['failed'] or video_counts['failed']:
             raise SystemExit(1)
 
 

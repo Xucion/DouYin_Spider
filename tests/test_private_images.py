@@ -32,11 +32,10 @@ def image_message():
 
 
 def response(data, status=200):
-    context = MagicMock()
-    result = context.__enter__.return_value
+    result = MagicMock()
     result.status_code = status
     result.iter_content.return_value = [data[:5], data[5:]]
-    return context
+    return result
 
 
 def test_authenticated_image_export_and_reuse(tmp_path):

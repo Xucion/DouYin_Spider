@@ -43,7 +43,8 @@ def _download(url):
     if parsed.scheme != 'https' or not re.fullmatch(r'[a-z0-9-]+\.douyinpic\.com', parsed.netloc):
         raise ValueError('非图片 CDN 地址')
     # 只访问签名地址，不携带登录会话，不跟随跳转。
-    with requests.get(url, stream=True, allow_redirects=False, timeout=20) as response:
+    response = requests.get(url, stream=True, allow_redirects=False, timeout=20)
+    try:
         if response.status_code != 200:
             raise ValueError('图片请求失败')
         data = bytearray()
@@ -52,6 +53,8 @@ def _download(url):
                 raise ValueError('图片大小异常')
             data.extend(chunk)
         return bytes(data)
+    finally:
+        response.close()
 
 
 def _decode_original(data, resource):
