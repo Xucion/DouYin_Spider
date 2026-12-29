@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from io import BytesIO
-from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -326,7 +325,3 @@ def decrypt_video(data, skey):
     output.seek(moov.start)
     output.write(new_moov)
     return output.getvalue()
-
-
-def decrypt_video_file(path, skey):
-    return decrypt_video(Path(path).read_bytes(), skey)

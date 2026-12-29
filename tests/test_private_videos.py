@@ -6,12 +6,13 @@ from unittest.mock import MagicMock, patch
 
 import av
 import pytest
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from websocket import WebSocketTimeoutException
 
 import private_history
 from dy_apis.douyin_api import DouyinAPI
 from private_history import recent_output_path
-from utils.private_video_decrypt import decrypt_video
+from utils.private_video_decrypt import _decrypt_sample, decrypt_video
 from utils.private_videos import _FallbackVideoDecryptor, _resolve_video_urls, export_private_videos
 
 
@@ -42,13 +43,6 @@ def http_response(*, data=None, payload=None):
     return response
 
 
-def json_response(payload):
-    response = MagicMock()
-    response.status_code = 200
-    response.json.return_value = payload
-    return response
-
-
 def auth():
     return SimpleNamespace(
         cookie={'UIFID': 'uifid', 's_v_web_id': 'verify_1'},
@@ -72,7 +66,7 @@ def test_video_resolves_play_url_and_saves_original(tmp_path):
         'original_encrypted_url': {'main_url': VIDEO_URL},
         'encrypted_url': {'main_url': VIDEO_URL},
     }]}}
-    with patch('utils.private_videos.requests.post', return_value=json_response(payload)) as post, \
+    with patch('utils.private_videos.requests.post', return_value=http_response(payload=payload)) as post, \
             patch('utils.private_videos.requests.get', return_value=http_response(data=MP4)) as get:
         counts = export_private_videos([message], auth(), tmp_path, decryptor=FakeDecryptor())
 
@@ -87,7 +81,7 @@ def test_video_resolves_play_url_and_saves_original(tmp_path):
 
 def test_video_play_requests_do_not_reuse_previous_parameters():
     payload = {'data': {'play_infos': [{'original_encrypted_url': {'main_url': VIDEO_URL}}]}}
-    with patch('utils.private_videos.requests.post', return_value=json_response(payload)), \
+    with patch('utils.private_videos.requests.post', return_value=http_response(payload=payload)), \
             patch('utils.private_videos.generate_a_bogus', side_effect=['first', 'second']) as sign:
         for key in ('video-one', 'video-two'):
             _resolve_video_urls(auth(), {'tkey': key})
@@ -111,7 +105,7 @@ def test_video_failure_isolated_and_does_not_accept_untrusted_url(tmp_path):
     payload = {'err_no': 0, 'data': {'play_infos': [{
         'original_encrypted_url': {'main_url': 'https://example.com/video.mp4'},
     }]}}
-    with patch('utils.private_videos.requests.post', return_value=json_response(payload)), \
+    with patch('utils.private_videos.requests.post', return_value=http_response(payload=payload)), \
             patch('utils.private_videos.requests.get', side_effect=AssertionError('unexpected download')):
         counts = export_private_videos([message], auth(), tmp_path, decryptor=FakeDecryptor())
     assert counts == {'failed': 1}
@@ -135,6 +129,20 @@ def test_video_failure_only_logs_last_error_type(tmp_path, capsys, error_type):
     captured = capsys.readouterr()
     assert captured.out == ''
     assert captured.err == f'{error_type.__name__}\n'
+
+
+def test_decrypt_sample_preserves_clear_subsamples():
+    key = bytes.fromhex("000102030405060708090a0b0c0d0e0f")
+    iv = bytes.fromhex("0011223344556677")
+    protected = b"encrypted-one" + b"encrypted-two"
+    decryptor = Cipher(
+        algorithms.AES(key), modes.CTR(iv + b"\0" * 8)
+    ).encryptor()
+    encrypted = decryptor.update(protected) + decryptor.finalize()
+    source = b"HEAD" + encrypted[:13] + b"KEEP" + encrypted[13:]
+    expected = b"HEAD" + protected[:13] + b"KEEP" + protected[13:]
+
+    assert _decrypt_sample(source, key, iv, [(4, 13), (4, 13)]) == expected
 
 
 def encrypted_mp4(path, faststart=False):
@@ -289,7 +297,7 @@ def test_history_export_writes_video_link_to_cumulative_and_recent_files(tmp_pat
         'original_encrypted_url': {'main_url': VIDEO_URL},
     }]}}
     with patch.object(DouyinAPI, 'get_private_history', return_value=([message], 0)), \
-            patch('utils.private_videos.requests.post', return_value=json_response(payload)), \
+            patch('utils.private_videos.requests.post', return_value=http_response(payload=payload)), \
             patch('utils.private_videos.requests.get', return_value=http_response(data=MP4)), \
             patch('utils.private_videos._FallbackVideoDecryptor', return_value=FakeDecryptor()):
         result = DouyinAPI.export_private_history(
