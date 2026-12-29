@@ -142,7 +142,7 @@ def main():
             image_counts=counts,
             video_counts=video_counts,
         )
-    except (ValueError, OSError) as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         raise SystemExit(f'私信导出失败：{exc}') from exc
     if days:
         print(f'已更新累计历史：{os.path.abspath(output_path)}')

@@ -8,6 +8,7 @@ qrcode
 websocket-client
 
 # 作品媒体下载与表格导出
+av
 openpyxl
 requests
 retry

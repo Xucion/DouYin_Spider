@@ -1,11 +1,17 @@
+import hashlib
 import json
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import av
+import pytest
+from websocket import WebSocketTimeoutException
+
 from dy_apis.douyin_api import DouyinAPI
 from private_history import recent_output_path
-from utils.private_videos import export_private_videos
+from utils.private_video_decrypt import decrypt_video
+from utils.private_videos import _FallbackVideoDecryptor, export_private_videos
 
 
 VIDEO_URL = 'https://v95-sz-cold.douyinvod.com/test/video.mp4?signature=private'
@@ -18,7 +24,7 @@ def video_message():
         'server_message_id': 123,
         'content': {'video': {
             'is_new_encrypt': 1,
-            'md5': '0' * 32,
+            'md5': hashlib.md5(MP4, usedforsecurity=False).hexdigest(),
             'skey': '1' * 32,
             'tkey': 'vid-v0203example',
             'vid': 'v0203example',
@@ -50,6 +56,15 @@ def auth():
     )
 
 
+class FakeDecryptor:
+    def decrypt(self, skey, encrypted):
+        assert skey == '1' * 32
+        return encrypted
+
+    def close(self):
+        pass
+
+
 def test_video_resolves_play_url_and_saves_original(tmp_path):
     message = video_message()
     payload = {'err_no': 0, 'data': {'play_infos': [{
@@ -58,7 +73,7 @@ def test_video_resolves_play_url_and_saves_original(tmp_path):
     }]}}
     with patch('utils.private_videos.requests.post', return_value=json_response(payload)) as post, \
             patch('utils.private_videos.requests.get', return_value=http_response(data=MP4)) as get:
-        counts = export_private_videos([message], auth(), tmp_path)
+        counts = export_private_videos([message], auth(), tmp_path, decryptor=FakeDecryptor())
 
     assert counts == {'saved': 1}
     path = tmp_path / '123_original.mp4'
@@ -74,7 +89,7 @@ def test_video_reuses_existing_file_without_request_or_backfill(tmp_path):
     path = tmp_path / '123_original.mp4'
     path.write_bytes(MP4)
     with patch('utils.private_videos.requests.post', side_effect=AssertionError('unexpected resolve')):
-        assert export_private_videos([message], auth(), tmp_path) == {'existing': 1}
+        assert export_private_videos([message], auth(), tmp_path, decryptor=FakeDecryptor()) == {'existing': 1}
     assert 'local_video_url' not in message
 
 
@@ -85,10 +100,119 @@ def test_video_failure_isolated_and_does_not_accept_untrusted_url(tmp_path):
     }]}}
     with patch('utils.private_videos.requests.post', return_value=json_response(payload)), \
             patch('utils.private_videos.requests.get', side_effect=AssertionError('unexpected download')):
-        counts = export_private_videos([message], auth(), tmp_path)
+        counts = export_private_videos([message], auth(), tmp_path, decryptor=FakeDecryptor())
     assert counts == {'failed': 1}
     assert message['local_video_url'] is None
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('error_type', [TimeoutError, ValueError])
+def test_video_failure_only_logs_last_error_type(tmp_path, capsys, error_type):
+    message = video_message()
+    backup = VIDEO_URL.replace('private', 'backup')
+    candidates = [(VIDEO_URL, '1' * 32), (backup, '1' * 32)]
+    errors = [OSError(VIDEO_URL), error_type(backup)]
+    with patch('utils.private_videos._resolve_video_urls', return_value=candidates), \
+            patch('utils.private_videos.requests.get', side_effect=errors) as get:
+        counts = export_private_videos([message], auth(), tmp_path)
+
+    assert get.call_count == 2
+    assert counts == {'failed': 1}
+    assert message['local_video_url'] is None
+    captured = capsys.readouterr()
+    assert captured.out == ''
+    assert captured.err == f'{error_type.__name__}\n'
+
+
+def encrypted_mp4(path, faststart=False):
+    options = {
+        'encryption_scheme': 'cenc-aes-ctr',
+        'encryption_key': '1' * 32,
+        'encryption_kid': '2' * 32,
+    }
+    if faststart:
+        options['movflags'] = '+faststart'
+    with av.open(str(path), 'w', format='mp4', options=options) as container:
+        stream = container.add_stream('mpeg4', rate=1)
+        stream.width = stream.height = 64
+        frame = av.VideoFrame(64, 64, 'yuv420p')
+        for plane in frame.planes:
+            plane.update(bytes([128]) * plane.buffer_size)
+        container.mux(stream.encode(frame))
+        container.mux(stream.encode())
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize('faststart', [False, True])
+def test_video_layout_and_decode(tmp_path, faststart):
+    source = encrypted_mp4(tmp_path / 'input.mp4', faststart)
+    assert (source.index(b'moov') < source.index(b'mdat')) == faststart
+    with patch('utils.private_videos._ChromeVideoDecryptor') as chrome:
+        result = _FallbackVideoDecryptor(auth()).decrypt('1' * 32, source)
+    chrome.assert_not_called()
+    assert result.index(b'mdat') == source.index(b'mdat')
+    path = tmp_path / 'output.mp4'
+    path.write_bytes(result)
+    with av.open(str(path)) as container:
+        assert next(container.decode(video=0)).width == 64
+
+
+@pytest.mark.parametrize('python_result', [ValueError('new algorithm'), MP4])
+def test_video_python_failure_or_invalid_output_falls_back(tmp_path, python_result):
+    source = encrypted_mp4(tmp_path / 'input.mp4')
+    valid = decrypt_video(source, '1' * 32)
+    with patch('utils.private_videos.decrypt_video', side_effect=[python_result]), \
+            patch('utils.private_videos._ChromeVideoDecryptor') as chrome:
+        worker = chrome.return_value
+        worker.decrypt.return_value = valid
+        decryptor = _FallbackVideoDecryptor(auth())
+        assert decryptor.decrypt('1' * 32, source) == valid
+        decryptor.close()
+    worker.decrypt.assert_called_once_with('1' * 32, source)
+    worker.close.assert_called_once()
+
+
+def test_worker_invalid_output_is_not_saved(tmp_path):
+    message = video_message()
+    with patch('utils.private_videos._resolve_video_urls', return_value=[(VIDEO_URL, '1' * 32)]), \
+            patch('utils.private_videos._download', return_value=MP4), \
+            patch('utils.private_videos._ChromeVideoDecryptor') as chrome:
+        chrome.return_value.decrypt.return_value = MP4
+        assert export_private_videos([message], auth(), tmp_path) == {'failed': 1}
+    assert message['local_video_url'] is None
+    assert not list(tmp_path.iterdir())
+
+
+def test_worker_size_limit_only_applies_to_fallback(tmp_path):
+    source = encrypted_mp4(tmp_path / 'input.mp4')
+    with patch('utils.private_videos._WORKER_LIMIT', 1), \
+            patch('utils.private_videos._ChromeVideoDecryptor') as chrome:
+        decryptor = _FallbackVideoDecryptor(auth())
+        assert decryptor.decrypt('1' * 32, source)
+        with pytest.raises(ValueError, match='超过'):
+            decryptor.decrypt('1' * 32, MP4)
+    chrome.assert_not_called()
+
+
+@pytest.mark.parametrize('stage', ['init', 'decrypt'])
+def test_worker_timeout_does_not_interrupt_history(tmp_path, stage):
+    first, second = video_message(), video_message()
+    second['server_message_id'] = 124
+    output = tmp_path / 'chat.json'
+    counts = {}
+    valid = decrypt_video(encrypted_mp4(tmp_path / 'input.mp4'), '1' * 32)
+    with patch.object(DouyinAPI, 'get_private_history', return_value=([first, second], 0)), \
+            patch('utils.private_videos._resolve_video_urls', return_value=[(VIDEO_URL, '1' * 32)]), \
+            patch('utils.private_videos._download', return_value=MP4), \
+            patch('utils.private_videos.decrypt_video', side_effect=[ValueError(), valid]), \
+            patch('utils.private_videos._ChromeVideoDecryptor') as chrome:
+        target = chrome if stage == 'init' else chrome.return_value.decrypt
+        target.side_effect = WebSocketTimeoutException('timeout')
+        DouyinAPI.export_private_history(auth(), 'chat', 1, output, download_images=True, video_counts=counts)
+    assert counts == {'failed': 1, 'saved': 1}
+    messages = json.loads(output.read_text(encoding='utf-8'))
+    assert messages[0]['local_video_url'] is None
+    assert messages[1]['local_video_url'] == (tmp_path / 'chat__videos/124_original.mp4').as_uri()
 
 
 def test_history_export_writes_video_link_to_cumulative_and_recent_files(tmp_path):
@@ -101,9 +225,11 @@ def test_history_export_writes_video_link_to_cumulative_and_recent_files(tmp_pat
     }]}}
     with patch.object(DouyinAPI, 'get_private_history', return_value=([message], 0)), \
             patch('utils.private_videos.requests.post', return_value=json_response(payload)), \
-            patch('utils.private_videos.requests.get', return_value=http_response(data=MP4)):
+            patch('utils.private_videos.requests.get', return_value=http_response(data=MP4)), \
+            patch('utils.private_videos._FallbackVideoDecryptor', return_value=FakeDecryptor()):
         result = DouyinAPI.export_private_history(
             auth(), 'chat', 1, output, days=1, download_images=True,
+            video_counts={},
         )
     assert result[0]['local_video_url'] == (tmp_path / 'chat__1__videos/123_original.mp4').as_uri()
     assert json.loads(output.read_text(encoding='utf-8'))[0]['local_video_url'] == result[0]['local_video_url']
