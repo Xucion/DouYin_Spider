@@ -2,8 +2,10 @@
 
 这里记录 Privactx 分支中影响使用、接入和数据兼容性的变化，按变更日期倒序排列。配置与运行方法见 [README](README.md)。
 
-## 2026-12-29 · 精简私信视频消息
+## 2026-12-29 · 分开下载原图和原视频，精简私信视频消息
 
+- `--images` 只下载原图，新增 `--videos` 用于下载原视频。原先用 `--images` 同时下载两种媒体的脚本，请改用 `--images --videos`。两个选项均可搭配 `--days N`。
+- 调用 `export_private_history()` 时，分别通过 `download_images=True` 和 `download_videos=True` 选择媒体类型。每次获取视频播放资料都使用独立的请求参数。
 - 历史导出移除类型 30 消息的 `content.inline_sign` 和 `content.poster`，保留内嵌预览 `inline_pic` 和原视频资源 `video`。再次导出时也会精简累计文件中的旧消息。单页查询和实时事件不受影响。
 
 ## 2026-12-28 · 私信视频下载与解密

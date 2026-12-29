@@ -1319,10 +1319,11 @@ class DouyinAPI:
         *,
         download_images: bool = False,
         image_counts: dict | None = None,
+        download_videos: bool = False,
         video_counts: dict | None = None,
         **kwargs,
     ) -> list[dict]:
-        """增量导出指定会话历史消息，可将最近天数另存为独立文件，只读。"""
+        """增量导出指定会话历史消息，可分别启用所选时段的原图和原视频下载。"""
         if days is not None:
             days = int(days)
             if days < 1:
@@ -1392,6 +1393,7 @@ class DouyinAPI:
             ]
         if download_images:
             export_private_images(selected, image_directory(output), counts=image_counts)
+        if download_videos:
             export_private_videos(selected, auth, video_directory(output), counts=video_counts)
 
         DouyinAPI._write_private_history(output, history)

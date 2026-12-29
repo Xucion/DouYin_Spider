@@ -8,10 +8,11 @@ import av
 import pytest
 from websocket import WebSocketTimeoutException
 
+import private_history
 from dy_apis.douyin_api import DouyinAPI
 from private_history import recent_output_path
 from utils.private_video_decrypt import decrypt_video
-from utils.private_videos import _FallbackVideoDecryptor, export_private_videos
+from utils.private_videos import _FallbackVideoDecryptor, _resolve_video_urls, export_private_videos
 
 
 VIDEO_URL = 'https://v95-sz-cold.douyinvod.com/test/video.mp4?signature=private'
@@ -82,6 +83,18 @@ def test_video_resolves_play_url_and_saves_original(tmp_path):
     body = json.loads(post.call_args.kwargs['data'])
     assert body['req_infos'] == [{'item_id': 0, 'tos_key': 'vid-v0203example', 'type': 2}]
     assert get.call_args.args[0] == VIDEO_URL
+
+
+def test_video_play_requests_do_not_reuse_previous_parameters():
+    payload = {'data': {'play_infos': [{'original_encrypted_url': {'main_url': VIDEO_URL}}]}}
+    with patch('utils.private_videos.requests.post', return_value=json_response(payload)), \
+            patch('utils.private_videos.generate_a_bogus', side_effect=['first', 'second']) as sign:
+        for key in ('video-one', 'video-two'):
+            _resolve_video_urls(auth(), {'tkey': key})
+
+    assert sign.call_count == 2
+    for call in sign.call_args_list:
+        assert 'a_bogus=' not in call.args[0]
 
 
 def test_video_reuses_existing_file_without_request_or_backfill(tmp_path):
@@ -208,11 +221,42 @@ def test_worker_timeout_does_not_interrupt_history(tmp_path, stage):
             patch('utils.private_videos._ChromeVideoDecryptor') as chrome:
         target = chrome if stage == 'init' else chrome.return_value.decrypt
         target.side_effect = WebSocketTimeoutException('timeout')
-        DouyinAPI.export_private_history(auth(), 'chat', 1, output, download_images=True, video_counts=counts)
+        DouyinAPI.export_private_history(auth(), 'chat', 1, output, download_videos=True, video_counts=counts)
     assert counts == {'failed': 1, 'saved': 1}
     messages = json.loads(output.read_text(encoding='utf-8'))
     assert messages[0]['local_video_url'] is None
     assert messages[1]['local_video_url'] == (tmp_path / 'chat__videos/124_original.mp4').as_uri()
+
+
+@pytest.mark.parametrize('flags', [[], ['--images'], ['--videos'], ['--images', '--videos']])
+def test_cli_selects_media_independently(tmp_path, capsys, flags):
+    argv = ['private_history.py', '--conversation-id', 'chat', '--short-id', '1',
+            '--output', str(tmp_path / 'chat.json'), *flags]
+    page = [{'message_type': 27}, video_message()]
+    with patch('sys.argv', argv), patch('private_history.load_env', return_value=auth()), \
+            patch.object(DouyinAPI, 'get_private_history', return_value=(page, 0)), \
+            patch('dy_apis.douyin_api.export_private_images') as images, \
+            patch('dy_apis.douyin_api.export_private_videos') as videos:
+        private_history.main()
+
+    log = capsys.readouterr().out
+    assert images.called == ('--images' in flags) == ('__images' in log)
+    assert videos.called == ('--videos' in flags) == ('__videos' in log)
+
+
+def test_cli_video_failure_reports_error_after_saving_history(tmp_path, capsys):
+    output = tmp_path / 'chat.json'
+    argv = ['private_history.py', '--conversation-id', 'chat', '--short-id', '1',
+            '--videos', '--output', str(output)]
+    with patch('sys.argv', argv), patch('private_history.load_env', return_value=auth()), \
+            patch.object(DouyinAPI, 'get_private_history', return_value=([video_message()], 0)), \
+            patch('utils.private_videos._resolve_video_urls', return_value=[]), \
+            pytest.raises(SystemExit) as error:
+        private_history.main()
+
+    assert error.value.code == 1
+    assert json.loads(output.read_text(encoding='utf-8'))[0]['local_video_url'] is None
+    assert '视频新增 0，已有 0，失败 1' in capsys.readouterr().out
 
 
 def test_history_trims_only_video_previews_before_dedup(tmp_path):
@@ -249,7 +293,7 @@ def test_history_export_writes_video_link_to_cumulative_and_recent_files(tmp_pat
             patch('utils.private_videos.requests.get', return_value=http_response(data=MP4)), \
             patch('utils.private_videos._FallbackVideoDecryptor', return_value=FakeDecryptor()):
         result = DouyinAPI.export_private_history(
-            auth(), 'chat', 1, output, days=1, download_images=True,
+            auth(), 'chat', 1, output, days=1, download_videos=True,
             video_counts={},
         )
     assert result[0]['local_video_url'] == (tmp_path / 'chat__1__videos/123_original.mp4').as_uri()

@@ -379,7 +379,8 @@ def _resolve_video_urls(auth, video):
     }
     body_text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
     referer = "https://www.douyin.com/chat?isPopup=1"
-    params = Params()
+    # 每次请求使用独立参数，避免带入上一次的签名。
+    params = Params({})
     params.with_platform(round_trip_time="0", auth=auth, url=referer)
     params.add_param("app_name", "douyin_web")
     params.add_param("msToken", getattr(auth, "msToken", ""))

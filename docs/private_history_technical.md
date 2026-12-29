@@ -19,17 +19,16 @@ private_history.py
        │    └─ parse_chat_message()
        ├─ 历史消息清理、补充类型名称和作品链接
        ├─ 消息去重、排序和 --days 筛选
-       ├─ --images
-       │    ├─ export_private_images()
-       │    │    ├─ 下载 douyinpic.com 原图密文
-       │    │    ├─ AES-GCM 解密
-       │    │    └─ 保存 __images/ 文件并写 local_image_url
-       │    └─ export_private_videos()
-       │         ├─ tkey 换取播放资料
-       │         ├─ 下载 douyinvod.com 原视频密文
-       │         ├─ Python 解密并用 PyAV 校验首帧
-       │         ├─ 失败且文件不超过 64 MiB 时调用网页 Worker 并再次校验
-       │         └─ 保存 __videos/ 文件并写 local_video_url
+       ├─ --images → export_private_images()
+       │    ├─ 下载 douyinpic.com 原图密文
+       │    ├─ AES-GCM 解密
+       │    └─ 保存 __images/ 文件并写 local_image_url
+       ├─ --videos → export_private_videos()
+       │    ├─ tkey 换取播放资料
+       │    ├─ 下载 douyinvod.com 原视频密文
+       │    ├─ Python 解密并用 PyAV 校验首帧
+       │    ├─ 失败且文件不超过 64 MiB 时调用网页 Worker 并再次校验
+       │    └─ 保存 __videos/ 文件并写 local_video_url
        └─ 原子写入累计 JSON 和最近 N 天 JSON
 ```
 
@@ -271,7 +270,7 @@ private_history.py:main
 
 1. 从用户可执行命令开始搜索。
    ```bash
-   rg -n "export_private_history|download_images|message_type" .
+   rg -n "export_private_history|download_images|download_videos|message_type" .
    ```
 2. 找到网络出口。
    ```bash
@@ -530,10 +529,10 @@ Worker 的调用协议如下。
 
 ### 9.2 `--days` 筛选
 
-`--days N` 只影响本次选中的媒体处理和最近 N 天文件。累计历史仍会保存完整的增量结果。
+默认只导出 JSON。`--images` 和 `--videos` 可单独使用或组合使用，分别对应 Python 接口的 `download_images` 和 `download_videos`。`--days N` 只影响本次选中的媒体处理和最近 N 天文件。累计历史仍会保存完整的增量结果。
 
 ```bash
-.venv/bin/python private_history.py --images --days 7
+.venv/bin/python private_history.py --images --videos --days 7
 ```
 
 交互式运行时，如果没有显式传入 `--days`，程序会询问最近天数。命令行参数优先于交互输入。
