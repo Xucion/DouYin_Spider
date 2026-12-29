@@ -215,8 +215,29 @@ def test_worker_timeout_does_not_interrupt_history(tmp_path, stage):
     assert messages[1]['local_video_url'] == (tmp_path / 'chat__videos/124_original.mp4').as_uri()
 
 
+def test_history_trims_only_video_previews_before_dedup(tmp_path):
+    output = tmp_path / 'chat.json'
+    message = video_message()
+    message.pop('server_message_id')
+    content = message['content']
+    content.update(inline_pic='keep', duration='12', nested={'poster': 'keep', 'inline_sign': 'keep'})
+    expected = json.loads(json.dumps(content))
+    content.update(inline_sign='old', poster={'origin_url_list': ['old']})
+    output.write_text(json.dumps([message]), encoding='utf-8')
+    content.update(inline_sign='new', poster={'origin_url_list': ['new']})
+    original = json.loads(json.dumps(message))
+
+    with patch.object(DouyinAPI, 'get_private_history', return_value=([message], 0)):
+        result, = DouyinAPI.export_private_history(auth(), 'chat', 1, output)
+
+    assert result['content'] == expected
+    assert json.loads(output.read_text(encoding='utf-8')) == [result]
+    assert message == original
+
+
 def test_history_export_writes_video_link_to_cumulative_and_recent_files(tmp_path):
     message = video_message()
+    message['content'].update(inline_pic='keep', inline_sign='remove', poster={'oid': 'remove'})
     message['timestamp_ms'] = int(time.time() * 1000)
     output = tmp_path / 'chat__1.json'
     recent = recent_output_path(output, 1)
@@ -232,5 +253,6 @@ def test_history_export_writes_video_link_to_cumulative_and_recent_files(tmp_pat
             video_counts={},
         )
     assert result[0]['local_video_url'] == (tmp_path / 'chat__1__videos/123_original.mp4').as_uri()
-    assert json.loads(output.read_text(encoding='utf-8'))[0]['local_video_url'] == result[0]['local_video_url']
-    assert json.loads(recent.read_text(encoding='utf-8'))[0]['local_video_url'] == result[0]['local_video_url']
+    assert result[0]['content'] == {'video': video_message()['content']['video'], 'inline_pic': 'keep'}
+    assert json.loads(output.read_text(encoding='utf-8')) == result
+    assert json.loads(recent.read_text(encoding='utf-8')) == result

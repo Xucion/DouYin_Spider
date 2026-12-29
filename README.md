@@ -54,7 +54,9 @@ python3.11 -m venv .venv
 仅处理直接发送的图片和视频，不下载分享作品。图片会保存到历史文件旁的 `__images/` 目录，视频会保存到 `__videos/` 目录。
 已有文件直接跳过，不补写本地链接。图片使用消息中的原图地址和密钥下载解密。
 
-视频通过 `content.video.tkey` 获取原视频地址，下载后优先用 Python 解密。保存前使用 PyAV 检查视频首帧，有音轨时也检查音频首帧。本地解密或校验失败时，仅对不超过 64 MiB 的视频启动临时 Chrome 或 Chromium，调用网页端 `decryptVideo` Worker 重试并执行相同校验。视频保存成功后才写入 `local_video_url`。`inline_pic` 和 `poster` 只用作预览。
+视频通过 `content.video.tkey` 获取原视频地址，下载后优先用 Python 解密。保存前使用 PyAV 检查视频首帧，有音轨时也检查音频首帧。本地解密或校验失败时，仅对不超过 64 MiB 的视频启动临时 Chrome 或 Chromium，调用网页端 `decryptVideo` Worker 重试并执行相同校验。视频保存成功后才写入 `local_video_url`。
+
+无论是否启用 `--images`，导出历史时都会保留视频消息的内嵌预览 `content.inline_pic`，移除 `content.inline_sign` 和 `content.poster`。再次导出时，累计文件中的旧视频消息也会按此规则精简。
 
 ## 当前边界
 

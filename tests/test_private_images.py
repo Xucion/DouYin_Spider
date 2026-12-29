@@ -211,7 +211,9 @@ def test_history_trims_only_picture_previews_before_dedup_and_download(tmp_path)
     assert result['content'] == expected
     assert result['local_image_url'].endswith('_original.png')
     assert image == original
-    assert api._history_message({**image, 'message_type': 30})['content'] == original['content']
+    video = api._history_message({**image, 'message_type': 30})
+    assert video['content']['resource_url'] == original['content']['resource_url']
+    assert api._history_message({**image, 'message_type': api.IM_TEXT})['content'] == original['content']
 
 
 def test_images_can_download_missing_original_from_local_history(tmp_path):

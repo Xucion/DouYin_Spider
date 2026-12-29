@@ -136,6 +136,7 @@ class DouyinAPI:
     _POST_TYPES = (IM_SHARE_AWEME, IM_SHARE_PHOTOS, IM_SHARE_ARTICLE)
     _WORK_LINK_TYPES = (IM_SHARE_AWEME, IM_SHARE_PHOTOS, IM_SHARE_COMMENT, IM_DYNAMIC_CARD)
     _HISTORY_PREVIEW_FIELDS = {
+        IM_STORY_VIDEO: ('inline_sign', 'poster'),
         **dict.fromkeys(_POST_TYPES, ('content_thumb', 'cover_url', 'cover_url_v2', 'cover_width', 'cover_height')),
         IM_SHARE_COMMENT: ('content_thumb', 'cover_url'),
         IM_DYNAMIC_CARD: ('cover_url',),

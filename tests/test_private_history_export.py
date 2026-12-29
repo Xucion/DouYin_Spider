@@ -168,7 +168,10 @@ def test_history_preserves_attachments_unrecognized_cards_and_non_object_content
              'resource_url': 'original', 'poster': 'poster', 'video': 'clip'}
     for kind in (1, 5, 7, 17, 27, 30, 91, 110, 502, 40001, 99999):
         message = {'message_type': kind, 'content': media.copy()}
-        assert DouyinAPI._history_message(message)['content'] == media
+        expected = media.copy()
+        if kind == 30:
+            del expected['poster']
+        assert DouyinAPI._history_message(message)['content'] == expected
     for content in (None, 'plain text', ['item']):
         assert DouyinAPI._history_message({'message_type': 8, 'content': content})['content'] == content
 

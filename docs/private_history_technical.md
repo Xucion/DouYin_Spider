@@ -391,7 +391,9 @@ message.content.resource_url
 
 ### 8.1 输入数据和播放资料
 
-视频消息类型是 30，资源位于 `message.content.video`。常用字段包括：
+类型 30 的视频消息在历史导出去重前统一清理。程序仅移除新旧消息中 `content` 直属的 `inline_sign` 和整个 `poster` 对象，保留 `inline_pic` 和完整的 `video` 对象。单页查询和实时事件保留原始内容。
+
+原视频资源位于 `message.content.video`，常用字段如下。
 
 - `tkey`，换取播放资料的资源标识。
 - `skey`，视频解密密钥。
