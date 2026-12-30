@@ -487,7 +487,7 @@ def _export_video(message, auth, directory, stem, decryptor):
                 if not existing.is_file():
                     raise
                 return "existing"
-            message["local_video_url"] = existing.as_uri()
+            message["local_video_url"] = existing.relative_to(directory.parent).as_posix()
             return "saved"
         except (OSError, ValueError):
             if attempt == len(candidates):

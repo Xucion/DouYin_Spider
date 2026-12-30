@@ -122,7 +122,7 @@ def _export_original(message, directory, stem):
         if not path.is_file():
             raise
         return 'existing'
-    message['local_image_url'] = path.as_uri()
+    message['local_image_url'] = path.relative_to(directory.parent).as_posix()
     return 'saved'
 
 

@@ -296,7 +296,7 @@ private_history.py:main
 | 播放资料 | JSON POST | `tkey`、签名参数 | `original_encrypted_url`、`skey` |
 | 媒体下载 | HTTPS GET | 签名 CDN 地址 | 加密原文件字节 |
 | 媒体解密 | Python 或网页 Worker | 密钥、加密文件 | 普通图片或 MP4 |
-| 文件落盘 | 临时文件后发布 | 解密字节 | 本地文件和 `file://` URL |
+| 文件落盘 | 临时文件后发布 | 解密字节 | 本地文件和相对路径 |
 
 ## 6. 如何从抓包推导算法
 
@@ -551,13 +551,13 @@ sender_nickname
 is_self
 ```
 
-正文 `content` 放在后面，其他字段继续保留。媒体成功保存后写入本地 `file://` URI，例如：
+正文 `content` 放在后面，其他字段继续保留。媒体成功保存后写入相对历史文件所在目录的路径，例如：
 
 ```json
 {
   "message_type": 30,
   "message_type_name": "视频",
-  "local_video_url": "file:///绝对路径/...__videos/123_original.mp4"
+  "local_video_url": "<会话名>__<short_id>__videos/123_original.mp4"
 }
 ```
 

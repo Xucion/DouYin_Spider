@@ -6,7 +6,6 @@ import json
 import os
 import sys
 import time
-from urllib.request import urlopen
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -67,7 +66,7 @@ def test_bad_image_does_not_block_other_messages(tmp_path, capsys, bad):
         assert export_private_images([first, second], tmp_path) == {'failed': 1, 'saved': 1}
     assert [p.name for p in tmp_path.iterdir()] == ['456_original.png']
     assert first['local_image_url'] is None
-    assert second['local_image_url'] == (tmp_path / '456_original.png').as_uri()
+    assert second['local_image_url'] == f'{tmp_path.name}/456_original.png'
     error = capsys.readouterr().err
     assert '123_original' in error and URL not in error
     assert not resource['skey'] or resource['skey'] not in error
@@ -113,7 +112,7 @@ def test_interactive_sync_downloads_originals_only_with_images_flag(tmp_path, mo
     assert 'local_image_url' not in history[1]
     assert 'local_image_url' not in message
     if download:
-        assert history[0]['local_image_url'] == (directory / 'chat__1__images/123_original.png').as_uri()
+        assert history[0]['local_image_url'] == 'chat__1__images/123_original.png'
         get.assert_called_once()
         assert (directory / 'chat__1__images/123_original.png').read_bytes() == PNG
     else:
@@ -132,7 +131,7 @@ def test_sync_only_downloads_recent_images_and_links_both_files(tmp_path):
     now = int(time.time() * 1000)
     message['timestamp_ms'] = now
     old = {**message, 'timestamp_ms': now - 9 * 86400000, 'server_message_id': 100}
-    missing = {**old, 'server_message_id': 101, 'local_image_url': 'file:///stale.png'}
+    missing = {**old, 'server_message_id': 101, 'local_image_url': '聊天 👁️ #1__123__images/stale.png'}
     path.write_text(json.dumps([old, missing]), encoding='utf-8')
     with patch.object(sys, 'argv', ['private_history.py', '--images', '--days', '7',
                                     '--conversation-id', 'chat', '--short-id', '123', '--output', str(path)]), \
@@ -146,10 +145,9 @@ def test_sync_only_downloads_recent_images_and_links_both_files(tmp_path):
     recent = json.loads(private_history.recent_output_path(path, 7).read_text(encoding='utf-8'))
     assert recent == history[2:]
     assert [m['local_image_url'] for m in history] == [
-        None, 'file:///stale.png', (directory / '123_original.png').as_uri(),
+        None, '聊天 👁️ #1__123__images/stale.png', '聊天 👁️ #1__123__images/123_original.png',
     ]
-    with urlopen(recent[0]['local_image_url']) as image:
-        assert image.read() == PNG
+    assert (path.parent / recent[0]['local_image_url']).read_bytes() == PNG
     keys = list(recent[0])
     assert keys.index('local_image_url') == keys.index('message_type_name') + 1
     assert keys[-1] == 'content'
@@ -159,7 +157,7 @@ def test_json_only_sync_preserves_links_without_checking_image_directory(tmp_pat
     path = tmp_path / 'chat.json'
     image, _ = image_message()
     image.pop('server_message_id')
-    linked = {**image, 'local_image_url': 'file:///old.png'}
+    linked = {**image, 'local_image_url': 'chat__images/old.png'}
     path.write_text(json.dumps([linked]), encoding='utf-8')
     api = private_history.DouyinAPI
     with patch.object(api, 'get_private_history', return_value=([image], 0)), \
@@ -227,4 +225,4 @@ def test_images_can_download_missing_original_from_local_history(tmp_path):
         result, = api.export_private_history(None, 'chat', 1, path, download_images=True, image_counts=counts)
     get.assert_called_once()
     assert counts == {'saved': 1}
-    assert result['local_image_url'] == (tmp_path / 'history__images/123_original.png').as_uri()
+    assert result['local_image_url'] == 'history__images/123_original.png'

@@ -73,7 +73,7 @@ def test_video_resolves_play_url_and_saves_original(tmp_path):
     assert counts == {'saved': 1}
     path = tmp_path / '123_original.mp4'
     assert path.read_bytes() == MP4
-    assert message['local_video_url'] == path.as_uri()
+    assert message['local_video_url'] == f'{tmp_path.name}/123_original.mp4'
     body = json.loads(post.call_args.kwargs['data'])
     assert body['req_infos'] == [{'item_id': 0, 'tos_key': 'vid-v0203example', 'type': 2}]
     assert get.call_args.args[0] == VIDEO_URL
@@ -233,7 +233,7 @@ def test_worker_timeout_does_not_interrupt_history(tmp_path, stage):
     assert counts == {'failed': 1, 'saved': 1}
     messages = json.loads(output.read_text(encoding='utf-8'))
     assert messages[0]['local_video_url'] is None
-    assert messages[1]['local_video_url'] == (tmp_path / 'chat__videos/124_original.mp4').as_uri()
+    assert messages[1]['local_video_url'] == 'chat__videos/124_original.mp4'
 
 
 @pytest.mark.parametrize('flags', [[], ['--images'], ['--videos'], ['--images', '--videos']])
@@ -304,7 +304,7 @@ def test_history_export_writes_video_link_to_cumulative_and_recent_files(tmp_pat
             auth(), 'chat', 1, output, days=1, download_videos=True,
             video_counts={},
         )
-    assert result[0]['local_video_url'] == (tmp_path / 'chat__1__videos/123_original.mp4').as_uri()
+    assert result[0]['local_video_url'] == 'chat__1__videos/123_original.mp4'
     assert result[0]['content'] == {'video': video_message()['content']['video'], 'inline_pic': 'keep'}
     assert json.loads(output.read_text(encoding='utf-8')) == result
     assert json.loads(recent.read_text(encoding='utf-8')) == result
